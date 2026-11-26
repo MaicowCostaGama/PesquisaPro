@@ -2,18 +2,28 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="description" content="Painel PesquisaPro para criação de pesquisas, coleta de campo, auditoria e relatórios.">
 <meta name="theme-color" content="#2563eb">
-<meta name="pesquisapro-app-version" content="20261126192600">
+<meta name="pesquisapro-app-version" content="20261126202200">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PesquisaPro">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="mobile-web-app-capable" content="yes">
 <title>PesquisaPro — Painel de pesquisas</title>
+<link rel="manifest" href="manifest.webmanifest?v=20261126202200">
 <link rel="icon" type="image/png" sizes="64x64" href="assets/favicon-64.png">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
-<link rel="apple-touch-icon" href="assets/icon-512.png">
-<link rel="stylesheet" href="style.css?v=20261126192600">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/icon-180.png">
+<link rel="stylesheet" href="style.css?v=20261126202200">
 </head>
 <body>
 <a class="skip-link" href="#main">Ir para o conteúdo principal</a>
+<aside id="pwaInstallBanner" class="pwa-install-banner" hidden role="region" aria-label="Instalar PesquisaPro">
+  <div class="pwa-install-copy"><b id="pwaInstallTitle">Instale o PesquisaPro</b><span id="pwaInstallMessage">Acesse o sistema como um aplicativo.</span></div>
+  <button id="pwaInstallAction" type="button" class="pwa-install-action">Instalar</button>
+  <button id="pwaInstallDismiss" type="button" class="pwa-install-dismiss" aria-label="Fechar aviso">×</button>
+</aside>
 <!-- ===================== LOGIN ===================== -->
 <div id="login">
   <div class="login-card">
@@ -91,22 +101,23 @@
 
 <!-- Scripts deferidos baixam em paralelo e executam na ordem declarada. -->
 <!-- Catálogos e módulos de área são carregados somente quando a rota é aberta. -->
-<script defer src="push-config.js?v=20261126192600"></script>
+<script defer src="push-config.js?v=20261126202200"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script defer src="supabase-client.js?v=20261126192600"></script>
-<script defer src="google-maps-config.js?v=20261126192600"></script>
-<script defer src="route-modules.js?v=20261126192600"></script>
-<script defer src="researcher-dashboard-data.js?v=20261126192600"></script>
-<script defer src="admin-navigation-data.js?v=20261126192600"></script>
-<script defer src="admin-navigation-ui.js?v=20261126192600"></script>
-<script defer src="survey-navigation-data.js?v=20261126192600"></script>
-<script defer src="survey-navigation-ui.js?v=20261126192600"></script>
-<script defer src="collection-data.js?v=20261126192600"></script>
-<script defer src="collection-loading-ui.js?v=20261126192600"></script>
-<script defer src="collection-withdrawals.js?v=20261126192600"></script>
-<script defer src="users-activation.js?v=20261126192600"></script>
-<script defer src="users-push.js?v=20261126192600"></script>
-<script defer src="system-messages.js?v=20261126192600"></script>
-<script defer src="app.js?v=20261126192600"></script>
+<script defer src="supabase-client.js?v=20261126202200"></script>
+<script defer src="google-maps-config.js?v=20261126202200"></script>
+<script defer src="route-modules.js?v=20261126202200"></script>
+<script defer src="researcher-dashboard-data.js?v=20261126202200"></script>
+<script defer src="admin-navigation-data.js?v=20261126202200"></script>
+<script defer src="admin-navigation-ui.js?v=20261126202200"></script>
+<script defer src="survey-navigation-data.js?v=20261126202200"></script>
+<script defer src="survey-navigation-ui.js?v=20261126202200"></script>
+<script defer src="collection-data.js?v=20261126202200"></script>
+<script defer src="collection-loading-ui.js?v=20261126202200"></script>
+<script defer src="collection-withdrawals.js?v=20261126202200"></script>
+<script defer src="users-activation.js?v=20261126202200"></script>
+<script defer src="users-push.js?v=20261126202200"></script>
+<script defer src="system-messages.js?v=20261126202200"></script>
+<script defer src="app.js?v=20261126202200"></script>
+<script defer src="pwa-install.js?v=20261126202200"></script>
 </body>
 </html>

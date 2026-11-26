@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#2563eb">
+  <title>Sem conexão — PesquisaPro</title>
+  <style>
+    :root{color-scheme:light;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#172033;background:#f5f8fc}
+    *{box-sizing:border-box}body{min-height:100vh;margin:0;display:grid;place-items:center;padding:24px}
+    main{width:min(100%,460px);padding:30px;border-radius:20px;background:#fff;box-shadow:0 16px 48px #10244a1a}
+    img{width:64px;height:64px;border-radius:16px}h1{font-size:24px;margin:20px 0 8px}p{font-size:15px;line-height:1.65;color:#536176}
+    .note{padding:13px;border-radius:12px;background:#fff5db;color:#725311;font-size:13px;line-height:1.55}
+    button{margin-top:18px;min-height:46px;padding:0 18px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:15px;font-weight:700}
+  </style>
+</head>
+<body>
+  <main>
+    <img src="assets/icon-512.png" alt="">
+    <h1>Você está sem conexão</h1>
+    <p>O PesquisaPro precisa de internet para carregar pesquisas, registrar coletas e sincronizar com o servidor. Conecte-se e tente novamente.</p>
+    <p class="note">A versão web não permite continuar uma entrevista offline. Se houver respostas não enviadas, não limpe os dados do navegador; fale com a gestão da pesquisa.</p>
+    <button type="button" onclick="location.reload()">Tentar novamente</button>
+  </main>
+</body>
+</html>

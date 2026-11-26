@@ -1,0 +1,29 @@
+{
+  "id": "/app.html",
+  "name": "PesquisaPro — Pesquisas e coleta de campo",
+  "short_name": "PesquisaPro",
+  "description": "Gestão de pesquisas de opinião, coleta de campo, auditoria e relatórios.",
+  "lang": "pt-BR",
+  "start_url": "/app.html?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#f8fafc",
+  "theme_color": "#2563eb",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

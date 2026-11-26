@@ -54,7 +54,9 @@ for(const token of [
 assert(css.includes('.collection-funnel-person{display:grid;grid-template-columns:minmax(0,1fr)'), 'cartão do funil não reserva linha para o nome');
 assert(css.includes('.collection-funnel-person-actions{display:flex;align-items:stretch;justify-content:flex-start'), 'ações do funil não fluem abaixo dos dados');
 assert(css.includes('.collection-funnel-person-title strong{display:block;flex:1 1 100%'), 'nome pode voltar a ser comprimido pelos botões');
-assert(html.includes('app.js?v=20261020191000'),'cache do app não atualizado');
-assert(html.includes('style.css?v=20261020191000'),'cache do CSS não atualizado');
+const appVersion=html.match(/name="pesquisapro-app-version" content="(\d+)"/)?.[1];
+assert(appVersion,'versão global de assets não declarada');
+assert(html.includes(`app.js?v=${appVersion}`),'app.js deve compartilhar a versão global do cache');
+assert(html.includes(`style.css?v=${appVersion}`),'style.css deve compartilhar a versão global do cache');
 assert(!/create table|alter table|drop table|delete from/i.test(app),'funil não deve alterar o banco pelo frontend');
 console.log('collection-team-funnel-smoke-test: OK');

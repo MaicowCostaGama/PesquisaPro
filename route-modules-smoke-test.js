@@ -122,11 +122,27 @@ function makeEnvironment(profile={id:'profile-a'}){
 async function testExcludedRoutes(){
   const env=makeEnvironment();
   const modules=env.load();
-  for(const key of ['dashboard-pesq','app-collect','users']){
-    assert.equal(modules.prepare(key,'dashboard'),true,`rota ${key} não deve carregar relatórios`);
+  for(const key of ['dashboard-pesq','surveys','surveys-done','contracts']){
+    assert.equal(modules.prepare(key,'dashboard'),true,`rota ${key} não deve carregar módulos pesados`);
   }
   assert.equal(env.created.length,0);
   assert.equal(env.goCalls.length,0);
+}
+
+async function testRouteSpecificGroups(){
+  const groups={
+    collect:['question-nonresponse.js'],
+    'app-collect':['question-options-autocomplete.js','question-currency-autocomplete.js','question-conditional-flow.js','question-nonresponse.js'],
+    'new-survey':['br-localidades.js','question-options-excel.js','question-currency-autocomplete.js','question-conditional-flow.js','question-nonresponse.js']
+  };
+  for(const [route,expected] of Object.entries(groups)){
+    const env=makeEnvironment(),modules=env.load();
+    assert.equal(modules.prepare(route,'dashboard'),false,`${route} deve aguardar seus módulos específicos`);
+    assert.deepEqual(Array.from(modules.routeFiles[route]),expected,`${route} deve carregar somente o grupo esperado`);
+    for(let index=0;index<expected.length;index++)await env.resolveNext();
+    assert.deepEqual(env.created.map(script=>script.src),expected.map(file=>file+'?v=build-test-42'));
+    assert.deepEqual(env.goCalls,[route],`a rota ${route} só deve retomar após o grupo completo`);
+  }
 }
 
 async function testOrderAndOneExecution(){
@@ -209,6 +225,7 @@ async function testStaleRouteAndSession(){
 
 (async()=>{
   await testExcludedRoutes();
+  await testRouteSpecificGroups();
   await testOrderAndOneExecution();
   await testOnErrorRetry();
   await testTimeoutIsUncertain();

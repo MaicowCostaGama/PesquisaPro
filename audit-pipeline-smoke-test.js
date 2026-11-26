@@ -25,6 +25,7 @@ const nodes={auditCurrentViewTitle:{},auditCurrentViewDescription:{}};
 const context={
   COLLECT_IDX:0,
   USERS:[],
+  collectionResearcherById:()=>null,
   isCollectionTestEvent:()=>false,
   selectedRole:'admin',
   document:{querySelectorAll:selector=>selector==='[data-audit-focus-tab]'?tabNodes:[],getElementById:id=>nodes[id]||null},
@@ -76,4 +77,6 @@ assert(app.includes("const COLLECTION_ADMIN_REJECTION_REASON_PREFIX='[PP-ADMIN-R
 assert(app.includes('rejectionSource:isAdminRejected?\'admin\':null'),'origem interna deve ser mapeada sem prefixo para os textos visíveis');
 assert(app.includes('COLLECTION_ADMIN_REJECTION_REASON_PREFIX+trimmed'),'novas reprovações manuais devem persistir a origem');
 assert(!app.includes('flags:nextFlags'),'a origem administrativa não deve ser gravada em flags que alimentam o ranking');
-console.log('Audit pipeline smoke test: PASS — 5 categorias, classificação automática/manual, contagens e seleção de abas.');
+assert(app.includes('if(String(COLLECT_IDX)===String(e.surveyId))renderAudit(e.surveyId);'),'ação de auditoria deve renderizar por UUID somente se a pesquisa ainda estiver aberta');
+assert(!app.includes('SURVEYS.findIndex(s=>s.id===e.surveyId)'),'ação de auditoria scoped não pode depender de índice no store global');
+console.log('Audit pipeline smoke test: PASS — 5 categorias, classificação automática/manual, contagens, UUID scoped e seleção de abas.');

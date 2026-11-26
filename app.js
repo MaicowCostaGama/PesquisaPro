@@ -5011,20 +5011,123 @@ PAGES.quotas=()=>{
 };
 function openSurveyQuotaProgress(index){
   const s=SURVEYS[index];if(!s||s.archivedAt)return;
-  collectOpen(index);
-  document.getElementById('collectTabMetasBtn')?.click();
+  collectOpen(index,'collect','metas');
 }
 
 /* ============ COLLECT (gestão de campo) ============ */
 /* ============ COLLECT (lista de pesquisas → pesquisadores) ============ */
 let COLLECT_IDX=null;
 let COLLECT_RETURN_PAGE='collect';
+let COLLECT_PENDING_DETAIL_TAB='equipe';
+let COLLECT_DETAIL_SNAPSHOT=null,COLLECT_DETAIL_STATUS='idle',COLLECT_DETAIL_ERROR='',COLLECT_DETAIL_TOKEN=0,COLLECT_DETAIL_CONTROLLER=null;
+let COLLECT_DETAIL_PROFILES=[],COLLECT_DETAIL_PROFILE_SURVEY_ID=null,COLLECT_DETAIL_CANDIDATES=[],COLLECT_DETAIL_CANDIDATES_STATUS='idle',COLLECT_DETAIL_CANDIDATES_ERROR='';
+let COLLECT_QUOTA_OPTIONS_SURVEY_ID=null,COLLECT_QUOTA_OPTIONS_STATUS='idle',COLLECT_QUOTA_OPTIONS_ERROR='';
+let COLLECT_EVENTS_LOADED_SURVEY_IDS=new Set(),COLLECT_EVENTS_LOADING_SURVEY_IDS=new Set();
+function collectSurveyAt(reference){
+  const id=typeof reference==='number'?SURVEYS[reference]?.id:reference;
+  if(COLLECT_DETAIL_SNAPSHOT&&String(COLLECT_DETAIL_SNAPSHOT.id)===String(id||''))return COLLECT_DETAIL_SNAPSHOT;
+  if(typeof reference==='number')return SURVEYS[reference]||null;
+  return SURVEYS.find(survey=>String(survey.id)===String(reference))||null;
+}
+function collectDetailRequestCurrent(token,profile,epoch,surveyId){
+  return COLLECT_DETAIL_TOKEN===token&&CURRENT_PROFILE===profile&&APP_DATA_SESSION_EPOCH===epoch&&String(COLLECT_IDX)===String(surveyId)&&document.querySelector('.nav-item.on')?.dataset.key==='collect';
+}
+function collectionProfileSubset(row){
+  return {id:row.id,name:row.name||'(pesquisador removido)',phone:row.phone||'',role:row.role||'pesq',status:row.status||'',escolaridade:row.escolaridade||'',cidade:row.cidade||'',docFoto:row.doc_foto_url?'presente':'',docComprovante:row.doc_comprovante_url?'presente':'',isCollectionTestUser:row.is_collection_test_user===true,cidadesAtuacao:(row.profile_cidades_atuacao||[]).map(item=>item.cidade).filter(Boolean)};
+}
+async function loadCollectionProfileSubset(ids,token,profile,epoch,surveyId){
+  const unique=[...new Set((ids||[]).filter(Boolean).map(String))];
+  if(!unique.length)return [];
+  const fields='id,name,phone,role,status,escolaridade,cidade,doc_foto_url,doc_comprovante_url,is_collection_test_user,profile_cidades_atuacao(cidade)';
+  let result=await clientWithTimeout(sb.from('profiles').select(fields).in('id',unique),'os perfis vinculados à pesquisa',15000);
+  if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return [];
+  if(result.error&&/escolaridade|is_collection_test_user|schema cache|column .* does not exist/i.test(result.error.message||'')){
+    const fallback='id,name,phone,role,status,cidade,doc_foto_url,doc_comprovante_url,profile_cidades_atuacao(cidade)';
+    result=await clientWithTimeout(sb.from('profiles').select(fallback).in('id',unique),'os perfis vinculados à pesquisa',15000);
+  }
+  if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return [];
+  if(result.error)throw new Error(result.error.message||'Não foi possível carregar os pesquisadores vinculados.');
+  return (result.data||[]).map(collectionProfileSubset);
+}
+async function loadCollectionQuotaOptions(idx,force=false){
+  const survey=collectSurveyAt(idx);if(!survey?.id)return false;
+  const surveyId=String(survey.id),token=COLLECT_DETAIL_TOKEN,profile=CURRENT_PROFILE,epoch=APP_DATA_SESSION_EPOCH;
+  if(COLLECT_QUOTA_OPTIONS_SURVEY_ID!==surveyId){COLLECT_QUOTA_OPTIONS_SURVEY_ID=surveyId;COLLECT_QUOTA_OPTIONS_STATUS='idle';COLLECT_QUOTA_OPTIONS_ERROR='';}
+  if(COLLECT_QUOTA_OPTIONS_STATUS==='loading'||(!force&&COLLECT_QUOTA_OPTIONS_STATUS==='ready'))return COLLECT_QUOTA_OPTIONS_STATUS==='ready';
+  COLLECT_QUOTA_OPTIONS_STATUS='loading';COLLECT_QUOTA_OPTIONS_ERROR='';renderCollectQuotaProgress(idx);
+  try{
+    const questions=(survey.questions||[]).filter(question=>question.dbId);
+    const questionIds=[...new Set(questions.map(question=>String(question.dbId)))];
+    const quotaRows=[];const pageSize=1000,maxRows=100000;
+    for(let offset=0;questionIds.length&&offset<maxRows;offset+=pageSize){
+      if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+      const result=await clientWithTimeout(sb.from('survey_question_options').select('question_id,position,label,quota_pct,quota_enabled').in('question_id',questionIds).eq('quota_enabled',true).not('quota_pct','is',null).order('question_id',{ascending:true}).order('position',{ascending:true}).range(offset,offset+pageSize-1),'as opções de cotas da pesquisa',15000);
+      if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+      if(result.error)throw new Error(result.error.message||'Não foi possível carregar as opções com cotas.');
+      const page=result.data||[];if(!Array.isArray(page))throw new Error('Retorno inválido ao carregar as opções com cotas.');
+      quotaRows.push(...page);if(page.length<pageSize)break;
+      if(offset+page.length>=maxRows)throw new Error('Há mais opções com cotas do que o limite seguro de 100.000.');
+    }
+    if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+    const questionByDbId=new Map(questions.map(question=>[String(question.dbId),question]));
+    const quotas={};
+    quotaRows.forEach(row=>{
+      const question=questionByDbId.get(String(row.question_id)),position=Number(row.position);
+      if(!question||!Number.isInteger(position)||position<0)return;
+      question.opts=question.opts||[];question.opts[position]=row.label||'';
+      const localId=question.id;
+      quotas[localId]=quotas[localId]||{};quotas[localId][position]=row.quota_pct;
+    });
+    survey.quotas=quotas;COLLECT_QUOTA_OPTIONS_STATUS='ready';COLLECT_QUOTA_OPTIONS_ERROR='';
+  }catch(ex){
+    if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+    COLLECT_QUOTA_OPTIONS_STATUS='error';COLLECT_QUOTA_OPTIONS_ERROR=ex?.message||'Não foi possível carregar as metas de cotas.';
+  }
+  if(String(COLLECT_IDX)===surveyId)renderCollectQuotaProgress(idx);
+  return COLLECT_QUOTA_OPTIONS_STATUS==='ready';
+}
+async function loadCollectionSurveySnapshotById(surveyId,token,profile,epoch){
+  const fields='id,name,tipo,data_ini,data_fim,abrangencia,estados,cidades,populacao,margem_erro,nivel_confianca,proporcao,form_started,form_approval_required,minimum_collection_seconds,minimum_collection_distance_m,collected,status,created_at,archived_at';
+  const baseQuery=()=>sb.from('surveys').select(fields).eq('id',surveyId).single();
+  let surveyResult=await clientWithTimeout(baseQuery(),'os dados da pesquisa selecionada',15000);
+  if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return null;
+  if(surveyResult.error&&/minimum_collection_seconds|minimum_collection_distance_m|archived_at|schema cache|column .* does not exist/i.test(surveyResult.error.message||'')){
+    const legacyFields='id,name,tipo,data_ini,data_fim,abrangencia,estados,cidades,populacao,margem_erro,nivel_confianca,proporcao,form_started,form_approval_required,collected,status,created_at';
+    surveyResult=await clientWithTimeout(sb.from('surveys').select(legacyFields).eq('id',surveyId).single(),'os dados da pesquisa selecionada',15000);
+  }
+  if(surveyResult.error||!surveyResult.data)throw new Error(surveyResult.error?.message||'Pesquisa não encontrada. Atualize a lista e tente novamente.');
+  const [teamResult,questionResult]=await Promise.all([
+    clientWithTimeout(sb.from('survey_team').select('researcher_id').eq('survey_id',surveyId),'a equipe vinculada à pesquisa',15000),
+    clientWithTimeout(sb.from('survey_questions').select('id,position,text,type,difficulty,is_active').eq('survey_id',surveyId).order('position',{ascending:true}),'as perguntas da pesquisa selecionada',15000)
+  ]);
+  if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return null;
+  if(teamResult.error)throw new Error(teamResult.error.message||'Não foi possível carregar a equipe da pesquisa.');
+  let questionRows=questionResult.data||[];
+  if(questionResult.error&&/difficulty|is_active|schema cache|column .* does not exist/i.test(questionResult.error.message||'')){
+    const fallback=await clientWithTimeout(sb.from('survey_questions').select('id,position,text,type').eq('survey_id',surveyId).order('position',{ascending:true}),'as perguntas da pesquisa selecionada',15000);
+    if(fallback.error)throw new Error(fallback.error.message||'Não foi possível carregar as perguntas da pesquisa.');
+    questionRows=fallback.data||[];
+  }else if(questionResult.error)throw new Error(questionResult.error.message||'Não foi possível carregar as perguntas da pesquisa.');
+  const teamIds=(teamResult.data||[]).map(row=>row.researcher_id).filter(Boolean);
+  const teamProfiles=await loadCollectionProfileSubset(teamIds,token,profile,epoch,surveyId);
+  if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return null;
+  const row=surveyResult.data;
+  const geo=normalizeSurveyGeo(row);
+  const questions=questionRows.filter(question=>question.is_active!==false).map((question,index)=>({id:index+1,position:Number(question.position)||index,dbId:question.id,text:question.text||'',type:question.type||'single',difficulty:Math.min(5,Math.max(1,Number(question.difficulty)||3)),opts:[]}));
+  return {survey:{id:row.id,name:row.name||'Pesquisa sem nome',tipo:row.tipo||'',dataIni:row.data_ini||'',dataFim:row.data_fim||'',abrangencia:row.abrangencia||'estadual',estados:geo.estados,cidades:geo.cidades,pop:row.populacao||0,err:row.margem_erro!=null?String(row.margem_erro):'0.03',conf:row.nivel_confianca!=null?String(row.nivel_confianca):'1.96',prop:row.proporcao!=null?row.proporcao:50,formStarted:!!row.form_started,formApprovalRequired:!!row.form_approval_required,questions,quotas:{},quotaOff:{},remote:{},minimumCollectionSeconds:Number.isFinite(Number(row.minimum_collection_seconds))&&Number(row.minimum_collection_seconds)>0?Math.round(Number(row.minimum_collection_seconds)):null,minimumCollectionDistanceM:row.minimum_collection_distance_m!=null&&Number.isInteger(Number(row.minimum_collection_distance_m))&&Number(row.minimum_collection_distance_m)>=0?Number(row.minimum_collection_distance_m):15,collected:row.collected||0,status:row.status||'rascunho',archivedAt:row.archived_at||null,created:fmtRelativo(row.created_at),createdAt:row.created_at||null,team:teamProfiles.map(user=>user.name),teamIds:teamIds,summaryOnly:false},profiles:teamProfiles};
+}
+function collectionEventsLoadedForSurvey(reference){
+  const survey=collectSurveyAt(reference);
+  return !!(survey&&(COLLECT_EVENTS_LOADED||COLLECT_EVENTS_LOADED_SURVEY_IDS.has(String(survey.id))));
+}
+function collectionEventsLoadingForSurvey(reference){
+  const survey=collectSurveyAt(reference);
+  return !!(survey&&COLLECT_EVENTS_LOADING_SURVEY_IDS.has(String(survey.id)));
+}
 function collectOpenCompletedSurvey(surveyId){
   const allow=ROLE_NAV[CURRENT_PROFILE?.role]||ROLES[CURRENT_PROFILE?.role]?.nav||[];
   if(!CURRENT_PROFILE||!allow.includes('collect')){alert('Seu perfil não possui acesso à gestão da coleta.');return;}
-  const idx=SURVEYS.findIndex(s=>s.id===surveyId&&!s.archivedAt&&s.status==='encerrada');
-  if(idx<0){alert('Esta pesquisa não está mais na lista de concluídas. Atualize a lista de pesquisas.');return;}
-  collectOpen(idx,'surveys-done');
+  collectOpenById(surveyId,'surveys-done',true);
 }
 function collectStatusLabel(s){
   if(s.archivedAt)return 'Arquivada';
@@ -5042,7 +5145,16 @@ function surveyCoveragePct(collected,sample){
   return rounded.toLocaleString('pt-BR',{minimumFractionDigits:Number.isInteger(rounded)?0:1,maximumFractionDigits:1})+'%';
 }
 function collectionOrientationResearcher(name){
-  return USERS.find(u=>u.name===name)||null;
+  return COLLECT_DETAIL_PROFILES.find(u=>u.name===name)||USERS.find(u=>u.name===name)||null;
+}
+function collectionResearcherById(id){
+  return COLLECT_DETAIL_PROFILES.find(user=>String(user.id)===String(id))||USERS.find(user=>String(user.id)===String(id))||null;
+}
+function collectionFunnelProfiles(){
+  const byId=new Map();
+  COLLECT_DETAIL_PROFILES.forEach(user=>{if(user?.id)byId.set(String(user.id),user);});
+  if(COLLECT_DETAIL_CANDIDATES_STATUS==='ready')COLLECT_DETAIL_CANDIDATES.forEach(user=>{if(user?.id)byId.set(String(user.id),user);});
+  return [...byId.values()];
 }
 const COLLECTION_FUNNEL_STAGES={
   available:{label:'Disponível para convite',short:'Disponíveis',icon:'✦'},
@@ -5051,12 +5163,12 @@ const COLLECTION_FUNNEL_STAGES={
   team:{label:'Já na equipe',short:'Na equipe',icon:'◎'}
 };
 function collectionFunnelEntries(idx){
-  const s=SURVEYS[idx];if(!s)return {available:[],invited:[],accepted:[],team:[]};
+  const s=collectSurveyAt(idx);if(!s)return {available:[],invited:[],accepted:[],team:[]};
   const targets=surveyCityTargets(s),hasTarget=!!(targets.cities.size||targets.states.size);
   const teamNames=new Set(s.team||[]);
   const invitesById=new Map(COLLECT_TEAM_INVITES.map(invite=>[invite.researcher_id,invite]));
   const entries={available:[],invited:[],accepted:[],team:[]};
-  pesqUsers().forEach(user=>{
+  collectionFunnelProfiles().forEach(user=>{
     const invite=invitesById.get(user.id)||null;
     const area=pesqAreaMatch(user,targets);
     const eligible=researcherIsAvailable(user)&&(!hasTarget||area.match);
@@ -5105,12 +5217,17 @@ function collectionFunnelPanelMarkup(stage,entries,s){
   const filtered=entries.filter(entry=>!query||normalizeUserSearch(entry.user.name).includes(query));
   const title=COLLECTION_FUNNEL_STAGES[stage].label;
   const helper=stage==='available'?'Pesquisadores ativos, com cadastro completo e compatíveis com a área da pesquisa. Convide pelo aplicativo ou abra o WhatsApp.':stage==='invited'?'Convites pendentes ou recusados. Reenvie pelo aplicativo ou use o WhatsApp para acompanhar o aceite.':stage==='accepted'?'Novos aceites recebem orientações automaticamente. Para aceites anteriores sem orientação, use o envio pendente após revisar o modelo desta pesquisa.':'Pesquisadores já vinculados à equipe desta pesquisa.';
+  const candidatesLoading=stage==='available'&&COLLECT_DETAIL_CANDIDATES_STATUS==='loading';
+  const candidatesError=stage==='available'&&COLLECT_DETAIL_CANDIDATES_STATUS==='error';
+  const candidatesIdle=stage==='available'&&COLLECT_DETAIL_CANDIDATES_STATUS==='idle';
+  const candidateState=candidatesLoading?'<div class="empty" role="status" aria-busy="true">Carregando pesquisadores ativos e elegíveis para esta área…</div>':candidatesError?`<div class="callout warn" role="alert">${esc(COLLECT_DETAIL_CANDIDATES_ERROR||'Não foi possível carregar os pesquisadores aptos.')} <button type="button" class="btn btn-out" onclick="loadCollectionFunnelCandidates(COLLECT_IDX,true)">Tentar novamente</button></div>`:'';
   const bulk=stage==='accepted'&&COLLECT_INAPP_ORIENTATION_STATUS==='ready'&&entries.length?`<div class="collection-funnel-bulk-orientation"><div><strong>Orientações pendentes: ${entries.length}</strong><span>O envio em lote só ocorre após sua confirmação. Quem já recebeu pelo aplicativo será ignorado.</span></div><button type="button" class="btn btn-fill" ${COLLECT_BATCH_ORIENTATION_SENDING?'disabled':''} onclick="sendPendingCollectionOrientations()">${COLLECT_BATCH_ORIENTATION_SENDING?'Enviando…':`Enviar aos ${entries.length} aceitos pendentes`}</button></div>`:'';
-  return `<section class="collection-funnel-panel ${COLLECT_FUNNEL_TAB===stage?'is-active':''}" data-funnel-panel="${stage}" ${COLLECT_FUNNEL_TAB===stage?'':'hidden'}><div class="collection-funnel-panel-head"><div><h3>${title}</h3><p>${helper}</p></div><label class="collection-funnel-search"><span>Buscar por nome</span><input type="search" value="${esc(search)}" placeholder="Digite o nome do pesquisador" oninput="collectFunnelSetSearch('${stage}',this.value)" autocomplete="off"></label></div>${COLLECT_INAPP_ORIENTATION_STATUS==='unavailable'&&stage==='accepted'?'<div class="callout warn collection-funnel-warning">Contagem de orientações internas indisponível. Execute orientacoes-internas-coleta.sql no Supabase. A lista de pendências pode não refletir mensagens enviadas antes de recarregar.</div>':''}${bulk}<div class="collection-funnel-list">${filtered.length?filtered.map(entry=>collectionFunnelCard(entry,s,stage)).join(''):`<div class="collection-funnel-empty">${query?'Nenhum pesquisador corresponde a esta busca.':'Nenhum pesquisador neste estágio do funil.'}</div>`}</div></section>`;
+  const listMarkup=candidatesLoading||candidatesError?candidateState:candidatesIdle?'<div class="collection-funnel-empty">Abra esta etapa para consultar pesquisadores aptos para convite.</div>':`<div class="collection-funnel-list">${filtered.length?filtered.map(entry=>collectionFunnelCard(entry,s,stage)).join(''):`<div class="collection-funnel-empty">${query?'Nenhum pesquisador corresponde a esta busca.':'Nenhum pesquisador neste estágio do funil.'}</div>`}</div>`;
+  return `<section class="collection-funnel-panel ${COLLECT_FUNNEL_TAB===stage?'is-active':''}" data-funnel-panel="${stage}" ${COLLECT_FUNNEL_TAB===stage?'':'hidden'}><div class="collection-funnel-panel-head"><div><h3>${title}</h3><p>${helper}</p></div><label class="collection-funnel-search"><span>Buscar por nome</span><input type="search" value="${esc(search)}" placeholder="Digite o nome do pesquisador" oninput="collectFunnelSetSearch('${stage}',this.value)" autocomplete="off"></label></div>${COLLECT_INAPP_ORIENTATION_STATUS==='unavailable'&&stage==='accepted'?'<div class="callout warn collection-funnel-warning">Contagem de orientações internas indisponível. Execute orientacoes-internas-coleta.sql no Supabase. A lista de pendências pode não refletir mensagens enviadas antes de recarregar.</div>':''}${bulk}${listMarkup}</section>`;
 }
 let COLLECT_BATCH_ORIENTATION_SENDING=false;
 async function sendPendingCollectionOrientations(){
-  const idx=COLLECT_IDX,s=SURVEYS[idx];
+  const idx=COLLECT_IDX,s=collectSurveyAt(idx);
   if(!s?.id||COLLECT_BATCH_ORIENTATION_SENDING||COLLECT_INAPP_ORIENTATION_STATUS!=='ready')return;
   const count=collectionFunnelEntries(idx).accepted.length;
   if(!count||!confirm(`Enviar orientações pelo aplicativo aos ${count} pesquisadores aceitos que ainda estão pendentes nesta pesquisa? Revise o modelo antes de confirmar. Pesquisadores já orientados não receberão de novo.`))return;
@@ -5125,7 +5242,7 @@ async function sendPendingCollectionOrientations(){
 }
 function renderCollectionTeamFunnel(idx){
   const host=document.getElementById('collectionTeamFunnel');if(!host)return;
-  const s=SURVEYS[idx];if(!s)return;
+  const s=collectSurveyAt(idx);if(!s)return;
   const entries=collectionFunnelEntries(idx);
   const tabs=Object.entries(COLLECTION_FUNNEL_STAGES).map(([key,meta])=>`<button type="button" class="collection-funnel-tab ${COLLECT_FUNNEL_TAB===key?'is-active':''}" onclick="collectFunnelTab('${key}')"><span>${meta.icon}</span><b>${meta.short}</b><em>${entries[key].length}</em></button>`).join('');
   host.innerHTML=`<div class="collection-funnel-heading"><div><span class="eyebrow">PIPELINE DA EQUIPE</span><h2>Funil de recrutamento e ativação</h2><p>Acompanhe quem pode ser convidado, quem recebeu convite, quem aceitou e quem já está pronto para coletar.</p></div><span class="pill pill-green">${Object.values(entries).reduce((sum,list)=>sum+list.length,0)} pesquisadores no acompanhamento</span></div><div class="collection-funnel-tabs" role="tablist" aria-label="Estágios da equipe">${tabs}</div>${Object.keys(COLLECTION_FUNNEL_STAGES).map(stage=>collectionFunnelPanelMarkup(stage,entries[stage],s)).join('')}</div>`;
@@ -5133,6 +5250,7 @@ function renderCollectionTeamFunnel(idx){
 function collectFunnelTab(stage){
   if(!COLLECTION_FUNNEL_STAGES[stage])return;
   COLLECT_FUNNEL_TAB=stage;renderCollectionTeamFunnel(COLLECT_IDX);
+  if(stage==='available'&&COLLECT_DETAIL_CANDIDATES_STATUS!=='ready'&&COLLECT_DETAIL_CANDIDATES_STATUS!=='loading')loadCollectionFunnelCandidates(COLLECT_IDX,COLLECT_DETAIL_CANDIDATES_STATUS==='error');
 }
 function collectFunnelSetSearch(stage,value){
   if(!COLLECTION_FUNNEL_STAGES[stage])return;
@@ -5147,7 +5265,7 @@ function rememberCollectionFunnelInvite(row){
   COLLECT_TEAM_INVITES_LOADED=true;
 }
 async function inviteCollectionFunnelResearcherInApp(researcherId){
-  const s=SURVEYS[COLLECT_IDX],user=USERS.find(item=>item.id===researcherId);
+  const s=collectSurveyAt(COLLECT_IDX),user=collectionResearcherById(researcherId);
   if(!s||!user)return;
   try{
     const result=await ensureSurveyInvite(s.id,researcherId);
@@ -5158,7 +5276,7 @@ async function inviteCollectionFunnelResearcherInApp(researcherId){
   renderCollectionTeamFunnel(COLLECT_IDX);
 }
 async function inviteCollectionFunnelResearcher(researcherId){
-  const s=SURVEYS[COLLECT_IDX],user=USERS.find(item=>item.id===researcherId);
+  const s=collectSurveyAt(COLLECT_IDX),user=collectionResearcherById(researcherId);
   if(!s||!user)return;
   const digits=whatsappDigits(user.phone);
   if(!digits){alert('Este pesquisador não tem celular cadastrado.');return;}
@@ -5189,16 +5307,51 @@ async function inviteCollectionFunnelResearcher(researcherId){
   renderCollectionTeamFunnel(COLLECT_IDX);
 }
 async function loadCollectionTeamFunnelIfNeeded(idx,force=false){
-  const s=SURVEYS[idx];if(!s?.id||COLLECT_TEAM_INVITES_LOADING||(!force&&COLLECT_TEAM_INVITES_LOADED))return;
-  if(!USERS_LOADED)await loadUsersIfNeeded();
+  const s=collectSurveyAt(idx);if(!s?.id||COLLECT_TEAM_INVITES_LOADING||(!force&&COLLECT_TEAM_INVITES_LOADED))return;
   COLLECT_TEAM_INVITES_LOADING=true;
   try{
     const {data,error}=await sb.from('survey_invites').select('*').eq('survey_id',s.id);
     if(error)throw error;
+    if(String(COLLECT_DETAIL_PROFILE_SURVEY_ID)===String(s.id)){
+      const known=new Set(COLLECT_DETAIL_PROFILES.map(user=>String(user.id)));
+      const missing=(data||[]).map(invite=>invite.researcher_id).filter(id=>id&&!known.has(String(id)));
+      const invitedProfiles=await loadCollectionProfileSubset(missing,COLLECT_DETAIL_TOKEN,CURRENT_PROFILE,APP_DATA_SESSION_EPOCH,s.id);
+      if(COLLECT_IDX!==idx)return;
+      COLLECT_DETAIL_PROFILES=COLLECT_DETAIL_PROFILES.concat(invitedProfiles);
+    }
     COLLECT_TEAM_INVITES=data||[];COLLECT_TEAM_INVITES_LOADED=true;COLLECT_TEAM_INVITES_LOAD_ERROR=false;
   }catch(ex){COLLECT_TEAM_INVITES_LOAD_ERROR=true;console.warn('Não foi possível carregar o funil da equipe:',ex);}
   COLLECT_TEAM_INVITES_LOADING=false;
   if(COLLECT_IDX===idx)renderCollectionTeamFunnel(idx);
+}
+async function loadCollectionFunnelCandidates(idx,force=false){
+  const s=collectSurveyAt(idx);
+  if(!s?.id||String(COLLECT_DETAIL_PROFILE_SURVEY_ID)!==String(s.id)||COLLECT_DETAIL_CANDIDATES_STATUS==='loading'||(!force&&COLLECT_DETAIL_CANDIDATES_STATUS==='ready'))return;
+  const profile=CURRENT_PROFILE,epoch=APP_DATA_SESSION_EPOCH,token=COLLECT_DETAIL_TOKEN,surveyId=s.id;
+  COLLECT_DETAIL_CANDIDATES_STATUS='loading';COLLECT_DETAIL_CANDIDATES_ERROR='';renderCollectionTeamFunnel(idx);
+  const fields='id,name,phone,role,status,escolaridade,cidade,doc_foto_url,doc_comprovante_url,is_collection_test_user,profile_cidades_atuacao(cidade)';
+  const rows=[];let offset=0;const pageSize=500,maxRows=10000;
+  try{
+    while(offset<maxRows){
+      if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return;
+      let result=await clientWithTimeout(sb.from('profiles').select(fields).eq('role','pesq').eq('status','ativo').not('doc_foto_url','is',null).not('doc_comprovante_url','is',null).order('name',{ascending:true}).order('id',{ascending:true}).range(offset,offset+pageSize-1),'a lista de pesquisadores aptos',15000);
+      if(result.error&&/escolaridade|is_collection_test_user|schema cache|column .* does not exist/i.test(result.error.message||'')){
+        const fallback='id,name,phone,role,status,cidade,doc_foto_url,doc_comprovante_url,profile_cidades_atuacao(cidade)';
+        result=await clientWithTimeout(sb.from('profiles').select(fallback).eq('role','pesq').eq('status','ativo').not('doc_foto_url','is',null).not('doc_comprovante_url','is',null).order('name',{ascending:true}).order('id',{ascending:true}).range(offset,offset+pageSize-1),'a lista de pesquisadores aptos',15000);
+      }
+      if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return;
+      if(result.error)throw new Error(result.error.message||'Não foi possível carregar os pesquisadores aptos.');
+      const page=result.data||[];rows.push(...page.map(collectionProfileSubset));offset+=page.length;
+      if(page.length<pageSize)break;
+      if(offset>=maxRows)throw new Error('A lista excede o limite seguro de 10.000 pesquisadores. Use a aba Equipe e filtre por nome ou solicite a paginação da base de pesquisadores.');
+    }
+    if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return;
+    COLLECT_DETAIL_CANDIDATES=rows;COLLECT_DETAIL_CANDIDATES_STATUS='ready';COLLECT_DETAIL_CANDIDATES_ERROR='';
+  }catch(ex){
+    if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return;
+    COLLECT_DETAIL_CANDIDATES_STATUS='error';COLLECT_DETAIL_CANDIDATES_ERROR=ex?.message||'Não foi possível carregar os candidatos.';
+  }
+  renderCollectionTeamFunnel(idx);
 }
 async function refreshCollectionTeamFunnelLive(idx){
   if(!document.getElementById('collectionTeamFunnel'))return;
@@ -5217,7 +5370,7 @@ function collectionOrientationCountMarkup(name){
 function collectionTeamRows(s,team){
   return team.length?team.map(name=>{
     const user=collectionOrientationResearcher(name),phone=user?.phone||'';
-    const validCount=COLLECT_EVENTS_LOADED?eventsForSurveyIdx(COLLECT_IDX).filter(e=>e.name===name&&e.status==='valid'&&!e.calibration).length:null;
+    const validCount=collectionEventsLoadedForSurvey(COLLECT_IDX)?eventsForSurveyIdx(COLLECT_IDX).filter(e=>e.name===name&&e.status==='valid'&&!e.calibration).length:null;
     const wa='https://wa.me/'+whatsappDigits(phone);
     return `<tr>
       <td><div style="display:flex;align-items:center;gap:9px"><div class="avatar" style="width:28px;height:28px;font-size:11px">${esc(initialsOf(name))}</div>${esc(name)}</div></td>
@@ -5238,7 +5391,7 @@ function closeSurveyResearcherMessageModal(){
   COLLECT_SURVEY_MESSAGE_TARGET_ID=null;COLLECT_SURVEY_MESSAGE_TARGET_NAME='';COLLECT_SURVEY_MESSAGE_KIND='message';
 }
 function openSurveyResearcherMessageModal(researcherId=null,researcherName=''){
-  const s=SURVEYS[COLLECT_IDX];
+  const s=collectSurveyAt(COLLECT_IDX);
   if(!s?.id||!['admin','coord','gerente','admpro'].includes(CURRENT_PROFILE?.role))return;
   COLLECT_SURVEY_MESSAGE_TARGET_ID=researcherId||null;COLLECT_SURVEY_MESSAGE_TARGET_NAME=researcherName||'';COLLECT_SURVEY_MESSAGE_KIND='message';
   let modal=document.getElementById('surveyResearcherMessageModal');
@@ -5248,7 +5401,7 @@ function openSurveyResearcherMessageModal(researcherId=null,researcherName=''){
   modal.hidden=false;document.body.classList.add('survey-message-modal-open');setTimeout(()=>document.getElementById('surveyMessageBody')?.focus(),0);
 }
 async function openSurveyInitialOrientationModal(researcherId,researcherName){
-  const idx=COLLECT_IDX,s=SURVEYS[idx],user=USERS.find(u=>u.id===researcherId);
+  const idx=COLLECT_IDX,s=collectSurveyAt(idx),user=collectionResearcherById(researcherId);
   if(!s?.id||!user){alert('Selecione um pesquisador vinculado para enviar orientações.');return;}
   const settings=await collectionOrientationSettings(s.id);
   if(idx!==COLLECT_IDX)return;
@@ -5261,8 +5414,8 @@ async function openSurveyInitialOrientationModal(researcherId,researcherName){
 }
 async function sendSurveyResearcherMessage(){
   if(COLLECT_SURVEY_MESSAGE_SENDING)return;
-  const s=SURVEYS[COLLECT_IDX],input=document.getElementById('surveyMessageBody'),draft=(input?.value||'').trim(),targetId=COLLECT_SURVEY_MESSAGE_TARGET_ID,kind=COLLECT_SURVEY_MESSAGE_KIND;
-  const user=kind==='orientation'?USERS.find(u=>u.id===targetId):null;
+  const s=collectSurveyAt(COLLECT_IDX),input=document.getElementById('surveyMessageBody'),draft=(input?.value||'').trim(),targetId=COLLECT_SURVEY_MESSAGE_TARGET_ID,kind=COLLECT_SURVEY_MESSAGE_KIND;
+  const user=kind==='orientation'?collectionResearcherById(targetId):null;
   const body=kind==='orientation'&&user?surveyInitialOrientationWhatsappMessage(s,user,draft):surveyCommunicationWithoutGroups(draft);
   if(!s?.id||!draft||!body){alert('Escreva uma mensagem antes de enviar. Convites para grupos foram retirados das pesquisas.');return;}
   if(body.length>4000){alert('A mensagem final, incluindo as regras obrigatórias, deve ter no máximo 4.000 caracteres. Reduza o texto personalizado; nenhum envio foi feito.');return;}
@@ -5287,12 +5440,12 @@ async function sendSurveyResearcherMessage(){
   }finally{COLLECT_SURVEY_MESSAGE_SENDING=false;if(button){button.disabled=false;button.textContent='Enviar mensagem';}}
 }
 function refreshCollectionTeamRows(idx){
-  const tbody=document.getElementById('collectTeamBody'),s=SURVEYS[idx];
+  const tbody=document.getElementById('collectTeamBody'),s=collectSurveyAt(idx);
   if(tbody&&s)tbody.innerHTML=collectionTeamRows(s,s.team||[]);
   renderCollectionTeamFunnel(idx);
 }
 async function loadCollectionOrientationCounts(idx){
-  const s=SURVEYS[idx];
+  const s=collectSurveyAt(idx);
   if(!s?.id||COLLECT_ORIENTATION_COUNTS_LOADING)return;
   COLLECT_ORIENTATION_COUNTS_LOADING=true;COLLECT_ORIENTATION_COUNTS_STATUS='loading';refreshCollectionTeamRows(idx);
   try{
@@ -5309,7 +5462,7 @@ async function loadCollectionOrientationCounts(idx){
   if(COLLECT_IDX===idx)refreshCollectionTeamRows(idx);
 }
 async function loadCollectionInAppOrientationCounts(idx){
-  const s=SURVEYS[idx];
+  const s=collectSurveyAt(idx);
   if(!s?.id||COLLECT_INAPP_ORIENTATION_LOADING||COLLECT_INAPP_ORIENTATION_STATUS!=='idle')return;
   COLLECT_INAPP_ORIENTATION_LOADING=true;COLLECT_INAPP_ORIENTATION_STATUS='loading';
   try{
@@ -5335,7 +5488,7 @@ async function collectionOrientationSettings(surveyId){
   }catch(ex){return {};}
 }
 async function sendCollectionOrientationWhatsapp(name){
-  const s=SURVEYS[COLLECT_IDX],user=collectionOrientationResearcher(name);
+  const s=collectSurveyAt(COLLECT_IDX),user=collectionOrientationResearcher(name);
   if(!s||!user){alert('Não foi possível identificar este pesquisador no cadastro.');return;}
   const digits=whatsappDigits(user.phone);
   if(!digits){alert('Este pesquisador não tem celular cadastrado.');return;}
@@ -5358,9 +5511,10 @@ async function sendCollectionOrientationWhatsapp(name){
   }
 }
 PAGES.collect=()=>{
-  if(!SURVEYS_LOADED)loadSurveysIfNeeded();
-  if(!COLLECT_EVENTS_LOADED)loadCollectEventsIfNeeded();
-  if(COLLECT_IDX==null)return collectList();
+  if(COLLECT_IDX==null)return window.PP_SURVEY_NAV_UI?.collectList?window.PP_SURVEY_NAV_UI.collectList():collectList();
+  if(COLLECT_DETAIL_STATUS==='loading')return head('Coleta e campo','Carregando somente a pesquisa selecionada')+'<div class="card" role="status" aria-busy="true">Carregando o resumo da pesquisa e a equipe vinculada…</div>';
+  if(COLLECT_DETAIL_STATUS==='error')return head('Coleta e campo','A pesquisa selecionada não pôde ser aberta')+'<div class="card"><div class="callout warn" role="alert">'+esc(COLLECT_DETAIL_ERROR||'Falha ao carregar os dados da pesquisa.')+'</div><button type="button" class="btn btn-fill" onclick="collectRetryDetail()">Tentar novamente</button> <button type="button" class="btn btn-out" onclick="collectBack()">Voltar à lista</button></div>';
+  if(!collectSurveyAt(COLLECT_IDX))return head('Coleta e campo','Carregando os dados da pesquisa')+'<div class="empty" role="status" aria-busy="true">Preparando o detalhe…</div>';
   return collectDetail(COLLECT_IDX);
 };
 function collectList(){
@@ -5385,11 +5539,58 @@ function collectList(){
     <tbody>${rows}</tbody></table>
   </div>`;
 }
-function collectOpen(i,returnPage='collect'){COLLECT_RETURN_PAGE=returnPage==='surveys-done'?'surveys-done':'collect';COLLECT_IDX=i;COLLECT_ARMED=true;AUDIT_INTERNAL_VIEW='all';AUDIT_PAGE=0;COLLECT_ORIENTATION_COUNTS={};COLLECT_ORIENTATION_COUNTS_STATUS='loading';COLLECT_ORIENTATION_COUNTS_LOADING=false;COLLECT_INAPP_ORIENTATION_COUNTS={};COLLECT_INAPP_ORIENTATION_STATUS='idle';COLLECT_INAPP_ORIENTATION_LOADING=false;COLLECT_TEAM_INVITES=[];COLLECT_TEAM_INVITES_LOADED=false;COLLECT_TEAM_INVITES_LOADING=false;COLLECT_TEAM_INVITES_LOAD_ERROR=false;COLLECT_FUNNEL_TAB='available';COLLECT_FUNNEL_SEARCH={available:'',invited:'',accepted:'',team:''};COLLECT_EVOLUTION_MODE='day';disposeCollectEvolutionChart();_collectMapFilters={researcher:'all',researcherQuery:'',status:'all',latest:false};_collectMapFocusId=null;_collectMapOnlyEventId=null;_collectMapSingleEventRestore=null;_collectMapDidFit=false;go('collect');}
-function collectBack(){const returnPage=COLLECT_RETURN_PAGE;COLLECT_RETURN_PAGE='collect';COLLECT_IDX=null;COLLECT_ORIENTATION_COUNTS={};COLLECT_ORIENTATION_COUNTS_STATUS='idle';COLLECT_ORIENTATION_COUNTS_LOADING=false;COLLECT_INAPP_ORIENTATION_COUNTS={};COLLECT_INAPP_ORIENTATION_STATUS='idle';COLLECT_INAPP_ORIENTATION_LOADING=false;COLLECT_TEAM_INVITES=[];COLLECT_TEAM_INVITES_LOADED=false;COLLECT_TEAM_INVITES_LOADING=false;COLLECT_TEAM_INVITES_LOAD_ERROR=false;disposeCollectEvolutionChart();_collectMapFocusId=null;_collectMapOnlyEventId=null;_collectMapSingleEventRestore=null;go(returnPage);}
+function collectResetDetailState(){
+  COLLECT_DETAIL_TOKEN++;try{COLLECT_DETAIL_CONTROLLER?.abort();}catch(ex){}COLLECT_DETAIL_CONTROLLER=null;
+  const id=COLLECT_DETAIL_SNAPSHOT?.id||COLLECT_IDX;
+  if(id!=null){const key=String(id);if(!COLLECT_EVENTS_LOADED){const eventIds=COLLECT_EVENTS.filter(event=>String(event.surveyId)===key).map(event=>event.id);COLLECT_EVENTS=COLLECT_EVENTS.filter(event=>String(event.surveyId)!==key);eventIds.forEach(eventId=>{delete COLLECTION_RECORDINGS[eventId];delete AUDIT_AUDIO_URLS[eventId];});}COLLECT_EVENTS_LOADED_SURVEY_IDS.delete(key);COLLECT_EVENTS_LOADING_SURVEY_IDS.delete(key);COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.delete(key);}
+  COLLECT_DETAIL_SNAPSHOT=null;COLLECT_DETAIL_STATUS='idle';COLLECT_DETAIL_ERROR='';COLLECT_DETAIL_PROFILES=[];COLLECT_DETAIL_PROFILE_SURVEY_ID=null;COLLECT_DETAIL_CANDIDATES=[];COLLECT_DETAIL_CANDIDATES_STATUS='idle';COLLECT_DETAIL_CANDIDATES_ERROR='';
+  COLLECT_QUOTA_OPTIONS_SURVEY_ID=null;COLLECT_QUOTA_OPTIONS_STATUS='idle';COLLECT_QUOTA_OPTIONS_ERROR='';
+}
+function collectPrepareDetail(returnPage){
+  const previousId=COLLECT_DETAIL_SNAPSHOT?.id;
+  if(previousId!=null&&String(previousId)!==String(COLLECT_IDX)){
+    const previousKey=String(previousId),eventIds=COLLECT_EVENTS.filter(event=>String(event.surveyId)===previousKey).map(event=>event.id);
+    if(!COLLECT_EVENTS_LOADED){COLLECT_EVENTS=COLLECT_EVENTS.filter(event=>String(event.surveyId)!==previousKey);eventIds.forEach(eventId=>{delete COLLECTION_RECORDINGS[eventId];delete AUDIT_AUDIO_URLS[eventId];});}
+    COLLECT_EVENTS_LOADED_SURVEY_IDS.delete(previousKey);COLLECT_EVENTS_LOADING_SURVEY_IDS.delete(previousKey);COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.delete(previousKey);
+  }
+  COLLECT_RETURN_PAGE=returnPage==='surveys-done'?'surveys-done':'collect';
+  COLLECT_DETAIL_SNAPSHOT=null;COLLECT_DETAIL_STATUS='loading';COLLECT_DETAIL_ERROR='';COLLECT_DETAIL_PROFILES=[];COLLECT_DETAIL_PROFILE_SURVEY_ID=null;COLLECT_DETAIL_CANDIDATES=[];COLLECT_DETAIL_CANDIDATES_STATUS='idle';COLLECT_DETAIL_CANDIDATES_ERROR='';
+  COLLECT_QUOTA_OPTIONS_SURVEY_ID=null;COLLECT_QUOTA_OPTIONS_STATUS='idle';COLLECT_QUOTA_OPTIONS_ERROR='';
+  try{COLLECT_DETAIL_CONTROLLER?.abort();}catch(ex){}COLLECT_DETAIL_CONTROLLER=typeof AbortController==='function'?new AbortController():null;
+  const id=COLLECT_IDX,profile=CURRENT_PROFILE,epoch=APP_DATA_SESSION_EPOCH,token=++COLLECT_DETAIL_TOKEN;
+  AUDIT_INTERNAL_VIEW='all';AUDIT_PAGE=0;COLLECT_ORIENTATION_COUNTS={};COLLECT_ORIENTATION_COUNTS_STATUS='idle';COLLECT_ORIENTATION_COUNTS_LOADING=false;COLLECT_INAPP_ORIENTATION_COUNTS={};COLLECT_INAPP_ORIENTATION_STATUS='idle';COLLECT_INAPP_ORIENTATION_LOADING=false;COLLECT_TEAM_INVITES=[];COLLECT_TEAM_INVITES_LOADED=false;COLLECT_TEAM_INVITES_LOADING=false;COLLECT_TEAM_INVITES_LOAD_ERROR=false;COLLECT_FUNNEL_TAB='team';COLLECT_FUNNEL_SEARCH={available:'',invited:'',accepted:'',team:''};COLLECT_EVOLUTION_MODE='day';disposeCollectEvolutionChart();_collectMapFilters={researcher:'all',researcherQuery:'',status:'all',latest:false};_collectMapFocusId=null;_collectMapOnlyEventId=null;_collectMapSingleEventRestore=null;_collectMapDidFit=false;
+  COLLECT_ARMED=true;go('collect');
+  loadCollectionSurveySnapshotById(String(id),token,profile,epoch).then(result=>{
+    if(!result||!collectDetailRequestCurrent(token,profile,epoch,id))return;
+    const survey=result.survey;
+    if(COLLECT_RETURN_PAGE==='surveys-done'&&(survey.status!=='encerrada'||survey.archivedAt))throw new Error('Esta pesquisa não está mais na lista de concluídas. Atualize a lista e tente novamente.');
+    if(COLLECT_RETURN_PAGE==='collect'&&(survey.archivedAt||!['campo','rascunho'].includes(survey.status)))throw new Error('Esta pesquisa não está mais na lista operacional. Atualize a lista e tente novamente.');
+    COLLECT_DETAIL_SNAPSHOT=survey;COLLECT_DETAIL_PROFILES=result.profiles;COLLECT_DETAIL_PROFILE_SURVEY_ID=survey.id;COLLECT_DETAIL_STATUS='ready';COLLECT_DETAIL_ERROR='';COLLECT_ARMED=true;go('collect');
+    const detailTabButton=COLLECT_PENDING_DETAIL_TAB==='metas'?document.getElementById('collectTabMetasBtn'):null;
+    if(detailTabButton)collectTab(detailTabButton,'metas');
+  }).catch(error=>{
+    if(!collectDetailRequestCurrent(token,profile,epoch,id))return;
+    COLLECT_DETAIL_STATUS='error';COLLECT_DETAIL_ERROR=error?.message||'Não foi possível carregar os dados da pesquisa.';COLLECT_ARMED=true;go('collect');
+  });
+}
+function collectOpen(i,returnPage='collect',detailTab='equipe'){
+  const survey=typeof i==='number'?SURVEYS[i]:collectSurveyAt(i);
+  if(!survey?.id){alert('Não foi possível identificar a pesquisa selecionada. Atualize a lista.');return;}
+  collectOpenById(survey.id,returnPage,false,detailTab);
+}
+function collectOpenById(surveyId,returnPage='collect',completedOnly=false,detailTab='equipe'){
+  const allow=ROLE_NAV[CURRENT_PROFILE?.role]||ROLES[CURRENT_PROFILE?.role]?.nav||[];
+  if(!CURRENT_PROFILE||!allow.includes('collect')){alert('Seu perfil não possui acesso à gestão da coleta.');return;}
+  const id=String(surveyId||'').trim();if(!id)return;
+  if(completedOnly&&returnPage!=='surveys-done')return;
+  if(!completedOnly&&returnPage==='surveys-done')return;
+  stopCollectLive();COLLECT_IDX=id;COLLECT_PENDING_DETAIL_TAB=detailTab==='metas'?'metas':'equipe';collectPrepareDetail(returnPage);
+}
+function collectRetryDetail(){if(COLLECT_IDX==null)return;collectPrepareDetail(COLLECT_RETURN_PAGE);}
+function collectBack(){const returnPage=COLLECT_RETURN_PAGE;stopCollectLive();collectResetDetailState();COLLECT_RETURN_PAGE='collect';COLLECT_IDX=null;COLLECT_PENDING_DETAIL_TAB='equipe';COLLECT_ARMED=false;COLLECT_ORIENTATION_COUNTS={};COLLECT_ORIENTATION_COUNTS_STATUS='idle';COLLECT_ORIENTATION_COUNTS_LOADING=false;COLLECT_INAPP_ORIENTATION_COUNTS={};COLLECT_INAPP_ORIENTATION_STATUS='idle';COLLECT_INAPP_ORIENTATION_LOADING=false;COLLECT_TEAM_INVITES=[];COLLECT_TEAM_INVITES_LOADED=false;COLLECT_TEAM_INVITES_LOADING=false;COLLECT_TEAM_INVITES_LOAD_ERROR=false;disposeCollectEvolutionChart();_collectMapFocusId=null;_collectMapOnlyEventId=null;_collectMapSingleEventRestore=null;go(returnPage);}
 let COLLECT_ARMED=false;
 function collectDetail(idx){
-  const s=SURVEYS[idx];if(!s)return collectList();
+  const s=collectSurveyAt(idx);if(!s)return collectList();
   const team=s.team||[];
   const rows=collectionTeamRows(s,team);
   if(!COLLECT_TEAM_INVITES_LOADED)loadCollectionTeamFunnelIfNeeded(idx);
@@ -5522,12 +5723,12 @@ function collectTab(btn,which){
     setTimeout(()=>{if(_collectMap)_collectMap.invalidateSize();if(_collectMapFocusId)focusCollectMapEvent(_collectMapFocusId);},120);
   }
   if(which==='auditoria'){renderAudit(COLLECT_IDX);}
-  if(which==='metas'){renderCollectQuotaProgress(COLLECT_IDX);}
+  if(which==='metas'){renderCollectQuotaProgress(COLLECT_IDX);loadCollectionQuotaOptions(COLLECT_IDX);}
   if(which==='evolucao'){renderCollectEvolution(COLLECT_IDX);}
 }
 
 function collectQuotaProgressRows(idx){
-  const s=SURVEYS[idx];
+  const s=collectSurveyAt(idx);
   if(!s)return {quotas:[],done:0,target:0};
   const quotas=surveyQuotas(s);
   const events=eventsForSurveyIdx(idx).filter(e=>e.status==='valid'&&!e.calibration&&e.cota);
@@ -5548,8 +5749,20 @@ function collectQuotaStatus(row){
 }
 function renderCollectQuotaProgress(idx){
   const host=document.getElementById('collectQuotaProgressBody');if(!host)return;
-  const s=SURVEYS[idx];if(!s){host.innerHTML='<div class="empty" style="padding:20px 0">Selecione uma pesquisa para acompanhar as metas.</div>';return;}
-  if(COLLECT_EVENTS_LOADING&&!COLLECT_EVENTS_LOADED){host.innerHTML='<div class="empty" style="padding:28px 0">Carregando entrevistas válidas…</div>';return;}
+  const s=collectSurveyAt(idx);if(!s){host.innerHTML='<div class="empty" style="padding:20px 0">Selecione uma pesquisa para acompanhar as metas.</div>';return;}
+  if(COLLECT_QUOTA_OPTIONS_SURVEY_ID!==String(s.id)||COLLECT_QUOTA_OPTIONS_STATUS==='idle'){
+    host.innerHTML='<div class="empty" style="padding:28px 0">As opções e metas serão carregadas ao abrir esta aba.</div>';return;
+  }
+  if(COLLECT_QUOTA_OPTIONS_STATUS==='loading'){
+    host.innerHTML='<div class="empty" role="status" aria-busy="true" style="padding:28px 0">Carregando opções e metas configuradas…</div>';return;
+  }
+  if(COLLECT_QUOTA_OPTIONS_STATUS==='error'){
+    host.innerHTML=`<div class="callout warn" role="alert">${esc(COLLECT_QUOTA_OPTIONS_ERROR||'Não foi possível carregar as metas de cotas.')} <button type="button" class="btn btn-out" onclick="loadCollectionQuotaOptions(COLLECT_IDX,true)">Tentar novamente</button></div>`;return;
+  }
+  if(!collectionEventsLoadedForSurvey(idx)){
+    const error=COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.get(String(s.id));
+    host.innerHTML=error?`<div class="callout warn" role="alert">${esc(error)} <button type="button" class="btn btn-out" onclick="loadCollectionEventsForSurvey(COLLECT_IDX,true)">Tentar novamente</button></div>`:'<div class="empty" role="status" aria-busy="true" style="padding:28px 0">Carregando entrevistas válidas desta pesquisa…</div>';return;
+  }
   const {quotas,done,target}=collectQuotaProgressRows(idx);
   if(!quotas.length){host.innerHTML='<div class="collect-quota-empty"><strong>Esta pesquisa não possui metas de cotas configuradas.</strong><span>As entrevistas podem ser acompanhadas livremente na aba Equipe e na Auditoria.</span></div>';return;}
   const overallPct=target?Math.min(100,Math.round(done/target*100)):0;
@@ -5559,7 +5772,7 @@ function renderCollectQuotaProgress(idx){
 }
 function collectQuotaProgressRefresh(){
   if(COLLECT_IDX==null)return;
-  renderCollectQuotaProgress(COLLECT_IDX);
+  loadCollectionQuotaOptions(COLLECT_IDX,true);
   pollCollectEvents(COLLECT_IDX);
 }
 
@@ -5591,7 +5804,11 @@ function disposeCollectEvolutionChart(){
 function renderCollectEvolution(idx){
   const host=document.getElementById('collectEvolutionSummary'),canvas=document.getElementById('collectEvolutionChart'),empty=document.getElementById('collectEvolutionEmpty');
   if(!host||!canvas)return;
-  if(COLLECT_EVENTS_LOADING&&!COLLECT_EVENTS_LOADED){host.innerHTML='<div class="empty" style="grid-column:1/-1;padding:16px 0">Carregando histórico de coletas…</div>';if(empty)empty.style.display='none';return;}
+  if(!collectionEventsLoadedForSurvey(idx)){
+    const survey=collectSurveyAt(idx),error=survey&&COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.get(String(survey.id));
+    host.innerHTML=error?`<div class="callout warn" role="alert">${esc(error)} <button type="button" class="btn btn-out" onclick="loadCollectionEventsForSurvey(COLLECT_IDX,true)">Tentar novamente</button></div>`:'<div class="empty" role="status" aria-busy="true" style="grid-column:1/-1;padding:16px 0">Carregando histórico de coletas desta pesquisa…</div>';
+    if(empty)empty.style.display='none';return;
+  }
   const series=collectEvolutionSeries(idx,COLLECT_EVOLUTION_MODE);
   host.innerHTML=collectEvolutionSummaryMarkup(series);
   disposeCollectEvolutionChart();
@@ -5645,6 +5862,10 @@ function resetCollectionEventCache(){
   COLLECTION_EVENTS_SESSION_GENERATION++;
   COLLECTION_EVENTS_REQUESTS.clear();
   COLLECT_EVENTS=[];COLLECT_EVENTS_LOADED=false;COLLECT_EVENTS_LOADING=false;
+  COLLECT_EVENTS_LOADED_SURVEY_IDS.clear();COLLECT_EVENTS_LOADING_SURVEY_IDS.clear();COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.clear();
+  COLLECT_DETAIL_TOKEN++;try{COLLECT_DETAIL_CONTROLLER?.abort();}catch(ex){}COLLECT_DETAIL_CONTROLLER=null;
+  COLLECT_DETAIL_SNAPSHOT=null;COLLECT_DETAIL_STATUS='idle';COLLECT_DETAIL_ERROR='';COLLECT_DETAIL_PROFILES=[];COLLECT_DETAIL_PROFILE_SURVEY_ID=null;COLLECT_DETAIL_CANDIDATES=[];COLLECT_DETAIL_CANDIDATES_STATUS='idle';COLLECT_DETAIL_CANDIDATES_ERROR='';
+  COLLECT_QUOTA_OPTIONS_SURVEY_ID=null;COLLECT_QUOTA_OPTIONS_STATUS='idle';COLLECT_QUOTA_OPTIONS_ERROR='';
   COLLECTION_RECORDINGS={};AUDIT_AUDIO_URLS={};
   stopCollectLive();
   reportsGeoReset();
@@ -5744,13 +5965,14 @@ async function loadCollectionRecordingsForEvents(events){
 }
 let COLLECT_EVENTS=[];
 let COLLECT_EVENTS_LOADED=false,COLLECT_EVENTS_LOADING=false;
+let COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY=new Map();
 let COLLECT_LIVE_TIMER=null;
 let _collectMap=null,_collectMarkerLayer=null;
 
 /* traduz uma linha de collection_events (banco) para o formato usado nas
    telas (mesmo "shape" de antes, quando os dados eram simulados) */
 function collectionEventRowToEntry(row){
-  const u=USERS.find(x=>x.id===row.researcher_id);
+  const u=collectionResearcherById(row.researcher_id);
   const isTestCollection=isCollectionTestEvent(row);
   const rawRejectReason=String(row.reject_reason||''),isAdminRejected=rawRejectReason.startsWith(COLLECTION_ADMIN_REJECTION_REASON_PREFIX);
   return{
@@ -5803,19 +6025,19 @@ async function loadCollectEventsIfNeeded(){
   if(k==='collect'||k==='app-collect'||k==='my-earnings'||k==='dashboard'||k==='dashboard-pesq')go(k);
 }
 function eventsForSurveyIdx(idx){
-  const s=SURVEYS[idx];if(!s)return[];
+  const s=collectSurveyAt(idx);if(!s)return[];
   // Cache bruto preservado para o histórico privado. Coleta oficial nunca
   // inclui testes, nem nas reprovações, no feed ou na auditoria operacional.
   return COLLECT_EVENTS.filter(e=>e.surveyId===s.id&&!isCollectionTestEvent(e));
 }
 function collectStatusCounts(idx){
-  const s=SURVEYS[idx];if(!s)return{valid:0,rejected:0,loaded:false};
-  if(!COLLECT_EVENTS_LOADED)return{valid:surveyCollectedCount(s),rejected:0,loaded:false};
+  const s=collectSurveyAt(idx);if(!s)return{valid:0,rejected:0,loaded:false};
+  if(!collectionEventsLoadedForSurvey(idx))return{valid:Number(s.collected)||0,rejected:0,loaded:false};
   const events=eventsForSurveyIdx(idx);
   return {valid:events.filter(event=>event.status==='valid'&&!event.calibration).length,rejected:events.filter(event=>event.status==='rejected'&&!event.calibration).length,loaded:true};
 }
 function refreshCollectCount(idx){
-  const s=SURVEYS[idx];if(!s)return;
+  const s=collectSurveyAt(idx);if(!s)return;
   const statusCounts=collectStatusCounts(idx),collected=statusCounts.valid,sample=surveySample(s);
   const value=document.querySelector('#collectCollectedStat .s-val');
   const sub=document.querySelector('#collectCollectedStat .s-sub');
@@ -5830,22 +6052,39 @@ function refreshCollectCount(idx){
    painéis (feed/mapa/auditoria) sem recarregar a tela inteira — usado tanto
    pelo "ao vivo" da tela do admin/coord quanto depois de o pesquisador
    enviar uma coleta nova pelo app */
-async function pollCollectEvents(idx){
-  const profile=CURRENT_PROFILE,generation=COLLECTION_EVENTS_SESSION_GENERATION;
-  const survey=SURVEYS[idx];
-  if(!survey||!survey.id)return;
+async function loadCollectionEventsForSurvey(idx,force=false){
+  const profile=CURRENT_PROFILE,generation=COLLECTION_EVENTS_SESSION_GENERATION,epoch=APP_DATA_SESSION_EPOCH,token=COLLECT_DETAIL_TOKEN;
+  const survey=collectSurveyAt(idx);if(!survey?.id)return false;
+  const surveyId=String(survey.id);
+  if(COLLECT_EVENTS_LOADED&&!force){COLLECT_EVENTS_LOADED_SURVEY_IDS.add(surveyId);return true;}
+  if(COLLECT_EVENTS_LOADED_SURVEY_IDS.has(surveyId)&&!force)return true;
+  if(COLLECT_EVENTS_LOADING_SURVEY_IDS.has(surveyId))return false;
+  COLLECT_EVENTS_LOADING_SURVEY_IDS.add(surveyId);COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.delete(surveyId);
   try{
     const {data,error}=await fetchCollectionEvents({surveyId:survey.id});
-    if(error||CURRENT_PROFILE!==profile||generation!==COLLECTION_EVENTS_SESSION_GENERATION)return;
-    const fresh=(data||[]).map(collectionEventRowToEntry);
+    if(error)throw new Error(error.message||'Não foi possível carregar o histórico desta pesquisa.');
+    if(CURRENT_PROFILE!==profile||generation!==COLLECTION_EVENTS_SESSION_GENERATION||!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+    const rows=data||[],known=new Set(COLLECT_DETAIL_PROFILES.map(user=>String(user.id)));
+    const missing=rows.map(row=>row.researcher_id).filter(id=>id&&!known.has(String(id)));
+    const extra=await loadCollectionProfileSubset(missing,token,profile,epoch,surveyId);
+    if(CURRENT_PROFILE!==profile||generation!==COLLECTION_EVENTS_SESSION_GENERATION||!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+    if(extra.length)COLLECT_DETAIL_PROFILES=COLLECT_DETAIL_PROFILES.concat(extra);
+    const fresh=rows.map(collectionEventRowToEntry);
     await loadCollectionRecordingsForEvents(fresh);
-    if(CURRENT_PROFILE!==profile||generation!==COLLECTION_EVENTS_SESSION_GENERATION)return;
-    /* Mantém no cache as outras pesquisas e substitui somente a pesquisa aberta. */
-    COLLECT_EVENTS=COLLECT_EVENTS.filter(e=>e.surveyId!==survey.id).concat(fresh)
-      .sort((a,b)=>b.ts-a.ts);
-    COLLECT_EVENTS_LOADED=true;
-  }catch(ex){return;}
-  if(COLLECT_IDX!==idx)return; // usuário já saiu dessa pesquisa enquanto a busca rodava
+    if(CURRENT_PROFILE!==profile||generation!==COLLECTION_EVENTS_SESSION_GENERATION||!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+    COLLECT_EVENTS=COLLECT_EVENTS.filter(event=>String(event.surveyId)!==surveyId).concat(fresh).sort((a,b)=>b.ts-a.ts);
+    COLLECT_EVENTS_LOADED_SURVEY_IDS.add(surveyId);COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.delete(surveyId);
+  }catch(ex){
+    if(CURRENT_PROFILE===profile&&generation===COLLECTION_EVENTS_SESSION_GENERATION&&collectDetailRequestCurrent(token,profile,epoch,surveyId))COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.set(surveyId,ex?.message||'Erro ao consultar o histórico desta pesquisa.');
+  }finally{if(generation===COLLECTION_EVENTS_SESSION_GENERATION)COLLECT_EVENTS_LOADING_SURVEY_IDS.delete(surveyId);}
+  if(!collectDetailRequestCurrent(token,profile,epoch,surveyId))return false;
+  refreshCollectCount(idx);refreshCollectionTeamRows(idx);renderLiveFeed(idx);renderCollectionTeamFunnel(idx);renderAudit(idx);renderCollectQuotaProgress(idx);renderCollectEvolution(idx);
+  if(document.getElementById('collectTabMapa')?.style.display!=='none')renderCollectMap(idx);
+  return collectionEventsLoadedForSurvey(idx);
+}
+async function pollCollectEvents(idx){
+  const loaded=await loadCollectionEventsForSurvey(idx,true);
+  if(!loaded||String(COLLECT_IDX)!==String(idx))return;
   refreshCollectCount(idx);
   refreshCollectionTeamRows(idx);
   renderLiveFeed(idx);
@@ -5861,11 +6100,10 @@ async function pollCollectEvents(idx){
 }
 function initCollectLive(idx){
   stopCollectLive();
-  const s=SURVEYS[idx];if(!s)return;
+  const s=collectSurveyAt(idx);if(!s)return;
   (async()=>{
-    if(!COLLECT_EVENTS_LOADED)await loadCollectEventsIfNeeded();
-    await loadUsersIfNeeded();
-    if(COLLECT_IDX!==idx)return;
+    await loadCollectionEventsForSurvey(idx);
+    if(String(COLLECT_IDX)!==String(idx)||!collectionEventsLoadedForSurvey(idx))return;
     refreshCollectCount(idx);
     refreshCollectionTeamRows(idx);
     loadCollectionOrientationCounts(idx);
@@ -6012,10 +6250,16 @@ function renderCollectMap(idx){
   if(_collectMapFocusMarker){_collectMapFocusMarker.setMap(null);_collectMapFocusMarker=null;}
   collectMapUpdateSingleEventNotice();
   const mapEl=document.getElementById('collectMap');if(!mapEl)return;const mapLoading=document.getElementById('collectMapLoading');
+  if(!collectionEventsLoadedForSurvey(idx)){
+    const survey=collectSurveyAt(idx),error=survey&&COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.get(String(survey.id));
+    const summary=document.getElementById('collectMapSummary');if(summary)summary.textContent=error?'Não foi possível carregar os pontos desta pesquisa.':'Carregando os pontos desta pesquisa…';
+    if(mapLoading){mapLoading.innerHTML=error?`${esc(error)} <button type="button" class="btn btn-out" onclick="loadCollectionEventsForSurvey(COLLECT_IDX,true)">Tentar novamente</button>`:'Carregando as coletas desta pesquisa…';mapLoading.style.display='flex';}
+    return;
+  }
   if(!window.google?.maps?.Map){if(mapLoading){mapLoading.textContent='Preparando Google Maps…';mapLoading.style.display='flex';}loadGoogleMaps().then(()=>{if(document.getElementById('collectMap')===mapEl)renderCollectMap(idx);}).catch(error=>{if(mapLoading){mapLoading.textContent=googleMapErrorText(error);mapLoading.style.display='flex';}});return;}
   if(mapLoading)mapLoading.style.display='none';
   if(!_collectMap||_collectMap._ppElement!==mapEl){if(_collectMapMarkerLayer){_collectMapMarkerLayer.forEach(marker=>marker.setMap(null));}_collectMapMarkerLayer=[];_collectMapDidFit=false;_collectMap=new google.maps.Map(mapEl,{center:{lat:-18.5,lng:-44.9},zoom:6,mapTypeId:COLLECT_MAP_LAYERS[_collectMapKind],mapTypeControl:true,fullscreenControl:true,streetViewControl:false,gestureHandling:'greedy'});_collectMap._ppElement=mapEl;_collectMapInfoWindow=new google.maps.InfoWindow();}
-  _collectMapMarkerLayer.forEach(marker=>marker.setMap(null));_collectMapMarkerLayer=[];const s=SURVEYS[idx];if(!s)return;const team=s.team||[];const colorFor=name=>COLLECT_COLORS[team.indexOf(name)%COLLECT_COLORS.length]||'#2563eb';const surveyEvents=eventsForSurveyIdx(idx),allEvents=surveyEvents.filter(collectMapHasGps);const filtered=collectMapFilterEvents(allEvents);const events=filtered,displayPositions=collectMapDisplayPositions(events);const withoutGps=collectMapFilterEvents(surveyEvents).filter(e=>!collectMapHasGps(e)).length;const shown=events.length,total=filtered.length,latestTsByName={},latestIdByName={};allEvents.forEach(e=>{if(!(e.name in latestTsByName)||e.ts>latestTsByName[e.name]){latestTsByName[e.name]=e.ts;latestIdByName[e.name]=e.id;}});
+  _collectMapMarkerLayer.forEach(marker=>marker.setMap(null));_collectMapMarkerLayer=[];const s=collectSurveyAt(idx);if(!s)return;const team=s.team||[];const colorFor=name=>COLLECT_COLORS[team.indexOf(name)%COLLECT_COLORS.length]||'#2563eb';const surveyEvents=eventsForSurveyIdx(idx),allEvents=surveyEvents.filter(collectMapHasGps);const filtered=collectMapFilterEvents(allEvents);const events=filtered,displayPositions=collectMapDisplayPositions(events);const withoutGps=collectMapFilterEvents(surveyEvents).filter(e=>!collectMapHasGps(e)).length;const shown=events.length,total=filtered.length,latestTsByName={},latestIdByName={};allEvents.forEach(e=>{if(!(e.name in latestTsByName)||e.ts>latestTsByName[e.name]){latestTsByName[e.name]=e.ts;latestIdByName[e.name]=e.id;}});
   events.forEach(e=>{const color=colorFor(e.name),isLatest=latestIdByName[e.name]===e.id,markerState=e.status==='rejected'?'is-rejected':e.calibration?'is-calibration':isLatest?'is-latest':'is-history',position=displayPositions.get(e.id),marker=new google.maps.Marker({map:_collectMap,position:{lat:position[0],lng:position[1]},icon:googleMarkerIcon(color,markerState==='is-latest'?10:8),title:`${e.name} · ${e.cota||'Sem cota'}`});marker.addListener('click',()=>goToAuditFromMap(e.id));marker.addListener('mouseover',()=>{_collectMapInfoWindow.setContent(buildMapPopup(e,isLatest));_collectMapInfoWindow.open({map:_collectMap,anchor:marker});});_collectMapMarkerLayer.push(marker);});
   const researchers=new Set(events.map(e=>e.name)),singleEvent=!!_collectMapOnlyEventId;const summary=document.getElementById('collectMapSummary');if(summary)summary.textContent=singleEvent?'Visão individual · somente a coleta selecionada':shown?`${shown} ponto${shown===1?'':'s'} visível${shown===1?'':'is'} · ${researchers.size} pesquisador${researchers.size===1?'':'es'} · histórico completo`:'Nenhum ponto corresponde aos filtros atuais.';const note=document.getElementById('collectMapNote');if(note)note.textContent=singleEvent?'Apenas a coleta selecionada está visível. Use “Mostrar mapa completo” para retornar.':`Mostrando todas as ${shown.toLocaleString('pt-BR')} coletas com GPS válido após os filtros${withoutGps?`; ${withoutGps.toLocaleString('pt-BR')} sem localização válida`:''}. Clique em um ponto para abrir a coleta na auditoria.`;const pts=events.map(e=>{const point=displayPositions.get(e.id);return {lat:point[0],lng:point[1]};});if(pts.length&&!_collectMapDidFit){try{const bounds=new google.maps.LatLngBounds();pts.forEach(point=>bounds.extend(point));if(pts.length===1){_collectMap.setCenter(pts[0]);_collectMap.setZoom(17);}else _collectMap.fitBounds(bounds,{top:70,right:70,bottom:70,left:70});_collectMapDidFit=true;}catch(e){}}
 }
@@ -6177,6 +6421,10 @@ function focusCollectMapEvent(id){
 
 function renderLiveFeed(idx){
   const el=document.getElementById('liveFeed');if(!el)return;
+  if(!collectionEventsLoadedForSurvey(idx)){
+    const survey=collectSurveyAt(idx),error=survey&&COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.get(String(survey.id));
+    el.innerHTML=error?`<div class="callout warn" role="alert">${esc(error)} <button type="button" class="btn btn-out" onclick="loadCollectionEventsForSurvey(COLLECT_IDX,true)">Tentar novamente</button></div>`:'<div class="empty" role="status" aria-busy="true" style="padding:14px 0">Carregando histórico desta pesquisa…</div>';return;
+  }
   const source=eventsForSurveyIdx(idx),events=(_collectMapOnlyEventId?source.filter(e=>e.id===_collectMapOnlyEventId):source).slice(0,8);
   el.innerHTML=events.map(e=>`
     <div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:12.5px">
@@ -6250,7 +6498,7 @@ function auditMinimumDurationMarkup(s){
   </div>`;
 }
 async function saveAuditMinimumDuration(idx){
-  const s=SURVEYS[idx];if(!s)return;
+  const s=collectSurveyAt(idx);if(!s)return;
   const input=document.getElementById('auditMinimumDurationInput');
   const raw=String(input?.value||'').trim();
   const seconds=raw===''?null:Number(raw);
@@ -6264,7 +6512,7 @@ async function saveAuditMinimumDuration(idx){
   }catch(ex){alert('Não foi possível salvar o tempo mínimo. Execute a migration tempo-minimo-coleta-auditoria.sql no Supabase e tente novamente. Detalhe: '+ex.message);}
 }
 async function saveAuditMinimumDistance(idx){
-  const s=SURVEYS[idx];if(!s)return;
+  const s=collectSurveyAt(idx);if(!s)return;
   const input=document.getElementById('auditMinimumDistanceInput'),raw=String(input?.value??'').trim(),distance=Number(raw);
   if(raw===''||!Number.isInteger(distance)||distance<0||distance>10000){alert('Informe uma distância inteira entre 0 e 10.000 metros. Use 0 para desativar a trava.');input?.focus();return;}
   try{
@@ -6338,6 +6586,11 @@ async function recoverCollectionRecording(eventId){
 }
 function renderAudit(idx){
   const el=document.getElementById('auditBody');if(!el)return;
+  if(!collectionEventsLoadedForSurvey(idx)){
+    const survey=collectSurveyAt(idx),error=survey&&COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY.get(String(survey.id));
+    el.innerHTML=`<tr><td colspan="11" class="empty" role="${error?'alert':'status'}">${error?esc(error)+' <button type="button" class="btn btn-out" onclick="loadCollectionEventsForSurvey(COLLECT_IDX,true)">Tentar novamente</button>':'Carregando histórico de coletas desta pesquisa…'}</td></tr>`;
+    const pagination=document.getElementById('auditPagination');if(pagination)pagination.innerHTML='';return;
+  }
   const all=eventsForSurveyIdx(idx);
   const selected=all.filter(e=>e.recordingRequired);
   const counts={uploaded:0,declined:0,failed:0,pending:0};
@@ -6438,7 +6691,6 @@ function renderAudit(idx){
    para a próxima vez que essa tela for aberta. */
 async function auditReject(id){
   const e=COLLECT_EVENTS.find(x=>x.id===id);if(!e)return;
-  const idx=SURVEYS.findIndex(s=>s.id===e.surveyId);
   if(e.status==='rejected'){
     try{
       const {error}=await sb.from('collection_events').update({status:'valid',reject_reason:null,rejected_at:null}).eq('id',id);
@@ -6459,7 +6711,7 @@ async function auditReject(id){
   }
   window.PP_RESEARCHER_DASHBOARD?.invalidate('payments');
   PAYMENTS_LOADED=false; // financeiro recalculado no banco — recarrega na próxima visita
-  renderAudit(idx);
+  if(String(COLLECT_IDX)===String(e.surveyId))renderAudit(e.surveyId);
 }
 async function auditToggleCalibration(id){
   const e=COLLECT_EVENTS.find(x=>x.id===id);if(!e)return;
@@ -6470,7 +6722,7 @@ async function auditToggleCalibration(id){
     if(error)throw new Error(error.message);
   }catch(ex){alert('Não foi possível atualizar: '+ex.message);return;}
   e.calibration=next;
-  renderAudit(SURVEYS.findIndex(s=>s.id===e.surveyId));
+  if(String(COLLECT_IDX)===String(e.surveyId))renderAudit(e.surveyId);
 }
 
 /* ============ APP COLLECT (mobile) ============

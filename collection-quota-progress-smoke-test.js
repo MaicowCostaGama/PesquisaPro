@@ -13,7 +13,9 @@ assert.match(app,/function collectQuotaProgressRows/,'cálculo das linhas de met
 assert.match(app,/function renderCollectQuotaProgress/,'renderer da aba de metas ausente');
 assert.match(app,/function collectQuotaProgressRefresh/,'ação de atualização das metas ausente');
 assert.match(app,/const map=\{equipe:'collectTabEquipe',mapa:'collectTabMapa',auditoria:'collectTabAuditoria',metas:'collectTabMetas',evolucao:'collectTabEvolucao'\}/,'navegação de coleta não contém metas e evolução');
-assert.match(app,/if\(which==='metas'\)\{renderCollectQuotaProgress\(COLLECT_IDX\);\}/,'troca de aba não carrega metas');
+assert.match(app,/if\(which==='metas'\)\{renderCollectQuotaProgress\(COLLECT_IDX\);loadCollectionQuotaOptions\(COLLECT_IDX\);\}/,'troca de aba deve carregar as metas sob demanda');
+assert.match(app,/select\('question_id,position,label,quota_pct,quota_enabled'\)/,'metas não devem baixar payload completo de opções importadas');
+assert.match(app,/if\(stage==='available'&&COLLECT_DETAIL_CANDIDATES_STATUS!=='ready'&&COLLECT_DETAIL_CANDIDATES_STATUS!=='loading'\)loadCollectionFunnelCandidates/,'candidatos devem carregar somente ao abrir a etapa disponível do funil');
 assert.match(app,/filter\(e=>e\.status==='valid'&&!e\.calibration&&e\.cota\)/,'metas não filtram entrevistas válidas');
 assert.match(app,/remaining=Math\.max\(0,q\.target-collected\)/,'faltante da meta não é calculado');
 assert.match(app,/const pct=q\.target\?Math\.min\(100,Math\.round\(collected\/q\.target\*100\)\):0/,'percentual da meta não é limitado');

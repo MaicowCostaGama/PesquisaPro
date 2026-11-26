@@ -23,17 +23,21 @@ function context({cap=1000,total=1001,withoutCount=false,failOffset=null,repeat=
       if(c.onPage)c.onPage(call,c);
       return Promise.resolve(result).then(resolve,reject);
     }};return q;}};
-  c=vm.createContext({sb,CURRENT_PROFILE:profile,selectedRole:role,Date,Map,Set,JSON,Number,Promise,console,
+  c=vm.createContext({sb,CURRENT_PROFILE:profile,selectedRole:role,Date,Map,Set,JSON,Number,Promise,console,APP_DATA_SESSION_EPOCH:0,COLLECT_DETAIL_TOKEN:1,
     clientWithTimeout:async request=>request,stopCollectLive(){},loadUsersIfNeeded:async()=>{},
-    SURVEYS:[{id:'survey'}],USERS:[],document:{querySelector:()=>null,getElementById:()=>null},
-    refreshCollectCount(){},refreshCollectionTeamRows(){},renderLiveFeed(){},refreshCollectionTeamFunnelLive(){},
+    SURVEYS:[{id:'survey'}],USERS:[],COLLECT_DETAIL_SNAPSHOT:{id:'survey',team:[]},COLLECT_DETAIL_PROFILES:[],
+    COLLECT_EVENTS_LOADED_SURVEY_IDS:new Set(),COLLECT_EVENTS_LOADING_SURVEY_IDS:new Set(),COLLECT_EVENTS_LOAD_ERRORS_BY_SURVEY:new Map(),COLLECTION_RECORDINGS:{},AUDIT_AUDIO_URLS:{},
+    collectSurveyAt:()=>({id:'survey',team:[]}),collectDetailRequestCurrent:()=>true,collectionEventsLoadedForSurvey:()=>true,collectionResearcherById:()=>null,
+    surveySample:()=>100,
+    loadCollectionProfileSubset:async()=>[],document:{querySelector:()=>null,getElementById:()=>null},
+    refreshCollectCount(){},refreshCollectionTeamRows(){},renderLiveFeed(){},refreshCollectionTeamFunnelLive(){},renderCollectionTeamFunnel(){},renderAudit(){},renderCollectQuotaProgress(){},renderCollectEvolution(){},renderCollectMap(){},
     go(){},calls,rows});
   const helperStart=app.indexOf('function isCollectionTestEvent(');
   const helperEnd=app.indexOf('\nlet RESEARCHER_PROFILE_CITIES',helperStart);
   assert(helperStart>=0&&helperEnd>helperStart,'helper de isolamento não encontrado');
   vm.runInContext(app.slice(helperStart,helperEnd),c);
   const a=app.indexOf('const COLLECT_EVENT_SELECT_BASE='),b=app.indexOf('\nasync function loadCollectionRecordingsForEvents',a);
-  vm.runInContext(app.slice(a,b)+'\nlet COLLECT_EVENTS=[],COLLECT_EVENTS_LOADED=false,COLLECT_EVENTS_LOADING=false;const COLLECT_IDX=0;async function loadCollectionRecordingsForEvents(){}',c);
+  vm.runInContext(app.slice(a,b)+'\nlet COLLECT_EVENTS=[],COLLECT_EVENTS_LOADED=false,COLLECT_EVENTS_LOADING=false;let COLLECT_IDX="survey";async function loadCollectionRecordingsForEvents(){}',c);
   const m=app.indexOf('function collectionEventRowToEntry('),n=app.indexOf('\nfunction initCollectLive(',m);
   vm.runInContext(app.slice(m,n),c);
   vm.runInContext('function surveyQuotas(){return [{label:"Centro",target:47,text:"Região"}];}',c);
@@ -62,7 +66,8 @@ function context({cap=1000,total=1001,withoutCount=false,failOffset=null,repeat=
   const empty=context({total:0});result=await vm.runInContext('fetchCollectionEvents()',empty);assert.equal(result.data.length,0);
   const failed=context({failOffset:500});vm.runInContext('COLLECT_EVENTS=[{id:"old",surveyId:"survey",cota:"Centro",status:"valid"}];COLLECT_EVENTS_LOADED=true;',failed);
   result=await vm.runInContext('fetchCollectionEvents({surveyId:"survey"})',failed);assert.equal(result.data,null);assert.ok(result.error);
-  await vm.runInContext('pollCollectEvents(0)',failed);assert.equal(vm.runInContext('COLLECT_EVENTS[0].id',failed),'old','erro não pode aplicar uma contagem parcial');
+  await vm.runInContext('pollCollectEvents("survey")',failed);assert.equal(vm.runInContext('COLLECT_EVENTS[0].id',failed),'old','erro não pode aplicar uma contagem parcial');
+  assert.equal(vm.runInContext('COLLECT_EVENTS_LOADED',failed),true,'poll scoped não deve sobrescrever o estado global após uma falha');
   for(const options of [{repeat:true},{drift:true}]){const x=context(options);result=await vm.runInContext('fetchCollectionEvents()',x);assert.equal(result.data,null);assert.ok(result.error);}
   const own=context({role:'pesq'});await vm.runInContext('fetchCollectionEvents({surveyId:"survey"})',own);assert.ok(own.calls.every(call=>call.filters.some(f=>f[0]==='researcher_id'&&f[1]==='owner')));
   const unauth=context();unauth.CURRENT_PROFILE=null;result=await vm.runInContext('fetchCollectionEvents({ownOnly:true})',unauth);assert.ok(result.error);assert.equal(unauth.calls.length,0);

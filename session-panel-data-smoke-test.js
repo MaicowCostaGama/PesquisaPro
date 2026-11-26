@@ -32,7 +32,7 @@ const context={window:{PP_RESEARCHER_DASHBOARD:{reset:()=>{}}},CURRENT_PROFILE:{
 vm.createContext(context);
 vm.runInContext(block('let APP_DATA_SESSION_EPOCH=0;','function researcherUpdateVersionFromHtml'),context);
 vm.runInContext(block('async function loadMyContractIfNeeded','/* ---- convites de equipe recebidos'),context);
-vm.runInContext(block('async function loadSurveysIfNeeded(){','function retrySurveysLoad()'),context);
+vm.runInContext(block('function loadSurveysIfNeeded(){','function retrySurveysLoad()'),context);
 vm.runInContext(block('async function loadPaymentsIfNeeded(){','async function loadPaymentReceiptsIfNeeded()'),context);
 vm.runInContext(block('function acollectMySurveys(){','function renderAcollectSurveyPicker()'),context);
 (async()=>{

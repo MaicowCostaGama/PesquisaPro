@@ -273,7 +273,7 @@ function extractBetween(source, startNeedle, endNeedle) {
 }
 
 function testHtmlOrder() {
-  const scripts = [...HTML_SOURCE.matchAll(/<script\s+src="([^"]+)"/g)].map((match) => match[1]);
+  const scripts = [...HTML_SOURCE.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((match) => match[1]);
   const dataIndex = scripts.findIndex((src) => src.startsWith('admin-navigation-data.js'));
   const uiIndex = scripts.findIndex((src) => src.startsWith('admin-navigation-ui.js'));
   const appIndex = scripts.findIndex((src) => src.startsWith('app.js'));

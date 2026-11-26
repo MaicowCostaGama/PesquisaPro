@@ -25,9 +25,9 @@ function harness(documentOverride){
   document:documentOverride||{querySelectorAll:()=>buttons,getElementById:id=>panels.find(p=>p.id===id)},
   alert:msg=>calls.push(['alert',msg]),setTimeout:fn=>fn(),
   disposeCollectEvolutionChart:()=>calls.push(['dispose']),loadSurveysIfNeeded:()=>{},
-  loadCollectionTeamFunnelIfNeeded:()=>{},loadCollectionOrientationCounts:()=>{},loadCollectionInAppOrientationCounts:()=>{},
+  loadCollectionTeamFunnelIfNeeded:()=>{},loadCollectionOrientationCounts:()=>{},loadCollectionInAppOrientationCounts:()=>{},stopCollectLive:()=>{},
   reportsOpenClose:()=>{},
-  renderCollectMap:i=>calls.push(['mapa',i]),renderAudit:i=>calls.push(['auditoria',i]),renderCollectQuotaProgress:i=>calls.push(['metas',i]),renderCollectEvolution:i=>calls.push(['evolucao',i]),
+  renderCollectMap:i=>calls.push(['mapa',i]),renderLiveFeed:i=>calls.push(['feed',i]),renderAudit:i=>calls.push(['auditoria',i]),renderCollectQuotaProgress:i=>calls.push(['metas',i]),loadCollectionQuotaOptions:i=>calls.push(['metas-load',i]),renderCollectEvolution:i=>calls.push(['evolucao',i]),
   window:{},PAGES:{},calls,panels,buttons};
   vm.createContext(c);
   vm.runInContext(section('const ROLES={','const CLIENT_SELF_IDX='),c);
@@ -38,6 +38,9 @@ function harness(documentOverride){
   vm.runInContext(section('function surveyRow(','PAGES.surveys='),c);
   vm.runInContext(section("PAGES['surveys-done']=", "PAGES['surveys-archived']="),c);
   vm.runInContext(section('window._beforeRender=function(key){','window._afterRender='),c);
+  c.collectPrepareDetail=returnPage=>{c.COLLECT_RETURN_PAGE=returnPage;};
+  c.collectResetDetailState=()=>{};
+  c.collectSurveyAt=reference=>c.SURVEYS.find(s=>String(s.id)===String(reference))||null;
   c.go=key=>{calls.push(['go',key]);c.window._beforeRender(key);};
   return c;
 }
@@ -49,22 +52,23 @@ function run(){
  assert(!c.surveyRow(c.SURVEYS[2],2,{done:true}).includes('completed-collection-access'),'Não expor ação operacional em arquivadas');
  const before=JSON.stringify(c.SURVEYS);
  c.collectOpenCompletedSurvey('done');
- assert(c.COLLECT_IDX===1&&c.COLLECT_RETURN_PAGE==='surveys-done','Abrir pesquisa correta e guardar origem');
+ assert(c.COLLECT_IDX==='done'&&c.COLLECT_RETURN_PAGE==='surveys-done','Abrir pesquisa correta pelo UUID e guardar origem');
  assert(JSON.stringify(c.SURVEYS)===before,'Consulta não pode modificar status nem dados');
  const detail=c.collectDetail(c.COLLECT_IDX);
  for(const tab of ['Equipe','Mapa ao vivo','Auditoria','Metas de cotas','Evolução da coleta'])assert(detail.includes(tab),'Aba ausente: '+tab);
  assert(detail.includes('← Concluídas')&&detail.includes('Pesquisa concluída.')&&detail.includes('Concluída'),'Status e retorno coerentes');
  assert(!detail.includes('surveyReopen(')&&!detail.includes('surveyStart(')&&!detail.includes('acollectStart('),'Acesso não deve iniciar ou reabrir pesquisa');
  for(const button of c.buttons){c.collectTab(button,button.tab);const visible=c.panels.filter(p=>p.style.display==='block');assert(visible.length===1,'Uma única aba visível');assert(visible[0].id.toLowerCase().endsWith(button.tab),'Aba correta');}
- for(const tab of ['mapa','auditoria','metas','evolucao'])assert(c.calls.some(call=>call[0]===tab&&call[1]===1),'Carregar painel com ID correto: '+tab);
+ for(const tab of ['mapa','auditoria','metas','evolucao'])assert(c.calls.some(call=>call[0]===tab&&call[1]==='done'),'Carregar painel com UUID correto: '+tab);
  c.collectBack();assert(c.COLLECT_IDX===null&&c.COLLECT_RETURN_PAGE==='collect'&&c.calls.at(-1)[1]==='surveys-done','Voltar às Concluídas e limpar estado');
  c.collectOpen(0);assert(c.COLLECT_RETURN_PAGE==='collect','Navegação ativa preservada');c.collectBack();assert(c.calls.at(-1)[1]==='collect','Voltar para lista em andamento');
  c.collectOpenCompletedSurvey('done');c.go('collect');assert(c.COLLECT_IDX===null&&c.COLLECT_RETURN_PAGE==='collect','Menu lateral deve abrir lista e resetar origem');
- for(const role of ['admin','admpro','coord']){c.CURRENT_PROFILE={role};c.collectOpenCompletedSurvey('done');assert(c.COLLECT_IDX===1,'Acesso de gestão mantido: '+role);c.collectBack();}
+ for(const role of ['admin','admpro','coord']){c.CURRENT_PROFILE={role};c.collectOpenCompletedSurvey('done');assert(c.COLLECT_IDX==='done','Acesso de gestão mantido por UUID: '+role);c.collectBack();}
  for(const role of ['pesq','cliente','gerente','recrutador','desconhecido']){c.CURRENT_PROFILE={role};c.collectOpenCompletedSurvey('done');assert(c.COLLECT_IDX===null,'Não ampliar permissão de '+role);}
  c.CURRENT_PROFILE=null;c.collectOpenCompletedSurvey('done');assert(c.COLLECT_IDX===null,'Exigir sessão');c.CURRENT_PROFILE={role:'admin'};
- for(const id of ['active','archive','missing']){c.collectOpenCompletedSurvey(id);assert(c.COLLECT_IDX===null,'Verificar situação ao clicar: '+id);}
- c.SURVEYS.reverse();c.collectOpenCompletedSurvey('done');assert(c.SURVEYS[c.COLLECT_IDX].id==='done','ID não depende da ordem na lista');
+ for(const id of ['active','archive','missing']){c.collectOpenCompletedSurvey(id);assert(c.COLLECT_IDX===id,'A navegação deve preservar o UUID até validar o detalhe: '+id);c.collectBack();}
+ assert(app.includes("COLLECT_RETURN_PAGE==='surveys-done'&&(survey.status!=='encerrada'||survey.archivedAt)"),'o detalhe deve rejeitar pesquisa que deixou de estar concluída ou foi arquivada');
+ c.SURVEYS.reverse();c.collectOpenCompletedSurvey('done');assert(c.collectSurveyAt(c.COLLECT_IDX).id==='done','ID não depende da ordem na lista');
  const page=c.PAGES['surveys-done']();assert(page.includes('1.177'),'Resumo usa mesma fonte de contagem da linha, não collected desatualizado');
  assert(section('function acollectMySurveys(){','function renderAcollectSurveyPicker').includes("s.status==='campo'"),'Pesquisador só coleta em pesquisa em campo');
  assert(app.includes("COLLECT_IDX=null;COLLECT_RETURN_PAGE='collect';closeSurveyResearcherMessageModal()"),'Reset da origem no logout');

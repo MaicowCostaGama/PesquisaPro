@@ -506,6 +506,9 @@
     syncSession();
     if (previousKey != null && String(previousKey) === route) return;
     activeRoute = route;
+    /* A versão atual do HTML usa uma API paginada própria; não iniciar em
+       paralelo o carregador legado de até 10.000 resumos. */
+    if (root.PP_SURVEY_NAV_DATA) return;
     if (!NAVIGATION_ROUTES[route] || !allowedProfile(sessionOwner)) return;
     RESOURCE_NAMES.forEach(function (name) {
       var resource = resources[name];

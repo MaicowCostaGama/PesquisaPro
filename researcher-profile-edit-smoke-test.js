@@ -2,6 +2,7 @@ const fs=require('fs');
 const path=require('path');
 const app=fs.readFileSync(__dirname+'/app.js','utf8');
 const html=fs.readFileSync(__dirname+'/app.html','utf8');
+const routeModules=fs.readFileSync(__dirname+'/route-modules.js','utf8');
 const migration=fs.readFileSync(__dirname+'/deploy/perfil-pesquisador-edicao.sql','utf8');
 const publicCities=fs.existsSync(__dirname+'/public-cities.js');
 function assert(condition,message){if(!condition)throw new Error(message);}
@@ -20,7 +21,8 @@ assert(migration.includes("role = 'pesq'"),'RPC não restringe ao papel pesquisa
 assert(migration.includes('v_city_count < 1 or v_city_count > 5'),'RPC não valida de uma a cinco cidades');
 assert(migration.includes('auth.uid() = profile_id'),'RLS das cidades não restringe ao próprio perfil');
 assert(migration.includes('grant execute on function public.update_my_researcher_profile'),'RPC não foi liberada apenas para authenticated');
-assert(html.includes('public-cities.js?v=20261020191000'),'lista pública de cidades não está carregada no painel');
+assert(!html.includes('public-cities.js?v='),'catálogo de cidades não deve ser baixado no carregamento inicial');
+assert(routeModules.includes("'researcher-profile':['public-cities.js','referral-rewards.js']"),'lista pública de cidades deve ser carregada sob demanda ao abrir Meus dados');
 assert(publicCities,'public-cities.js não está presente no projeto');
 const citiesJs=fs.readFileSync(path.join(__dirname,'public-cities.js'),'utf8');
 assert(citiesJs.includes('window.PP_PUBLIC_CITIES'),'lista nacional PP_PUBLIC_CITIES ausente');

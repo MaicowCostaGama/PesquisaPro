@@ -33,6 +33,8 @@ assert.match(publicPage,/recruiter_public_info/,'página pública não valida re
 assert.match(publicPage,/submit_recruiter_signup/,'página pública não grava captação');
 assert.match(publicPage,/get\('recrutador'\)/,'parâmetro do link de recrutador ausente');
 assert.match(publicPage,/p_cidades_atuacao/,'cidades de atuação não enviadas');
-assert.match(html,/recruitment\.js\?v=20261021100700/,'módulo não carregado com cache-busting');
+assert.match(html,/meta name="pesquisapro-app-version" content="20261202154000"/,'versão do app não foi atualizada para a nova tela');
+assert.match(html,/route-modules\.js\?v=20261202154000/,'carregador de rotas sem cache-busting atualizado');
+assert.match(fs.readFileSync(path.join(root,'route-modules.js'),'utf8'),/recruitment:\['recruitment\.js'\]/,'módulo dinâmico do recrutamento ausente');
 assert.ok(fs.existsSync(path.join(root,'vendor','qrcode.min.js')),'QR Code local ausente');
 console.log('recruitment-smoke-test: OK');

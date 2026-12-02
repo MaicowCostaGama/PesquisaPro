@@ -46,7 +46,7 @@
     const pending=signups.filter(s=>['novo','diligencia'].includes(s.status)).length;
     const rejected=signups.filter(s=>s.status==='reprovado').length;
     const totals=captureTotals(caps);
-    return {total:signups.length,approved,pending,rejected,due:totals.balance,approvedValue:totals.approvedValue,pendingValue:totals.pendingValue,paid:totals.received,captures:caps,...totals};
+    return {...totals,total:signups.length,approved,pending,rejected,due:totals.balance,approvedValue:totals.approvedValue,pendingValue:totals.pendingValue,paid:totals.received,captures:caps};
   };
   const signupStatus=s=>({novo:'<span class="pill pill-blue">● Novo</span>',diligencia:'<span class="pill pill-amber">● Em diligência</span>',aprovado:'<span class="pill pill-green">● Aprovado</span>',reprovado:'<span class="pill pill-red">● Reprovado</span>'}[s]||s||'—');
   const referralStatus=s=>({link_gerado:'<span class="pill pill-blue">Link gerado</span>',enviado:'<span class="pill pill-amber">Link enviado</span>',cadastro_recebido:'<span class="pill pill-blue">Cadastro recebido</span>',aprovado:'<span class="pill pill-green">Aprovado</span>',reprovado:'<span class="pill pill-red">Reprovado</span>',cancelado:'<span class="pill pill-gray">Cancelado</span>'}[s]||'<span class="pill pill-gray">Indicação</span>');
@@ -128,6 +128,143 @@
     return `<section class="card recruiter-finance-panel" id="recruiter-finance-panel"><div class="section-heading"><div><span class="eyebrow">LIVRO FINANCEIRO</span><div class="card-t">Pagamentos de ${esc(recruiter.name||'Recrutador')}</div><div class="card-d">Cada captação aprovada permanece registrada; repasses parciais reduzem o saldo sem apagar o histórico.</div></div><button type="button" class="btn btn-out" onclick="recruitmentCloseFinance()">Fechar financeiro</button></div>${RECRUITMENT_DATA.paymentSchemaMissing?'<div class="callout warn recruiter-finance-warning">O livro financeiro ainda não está ativo no banco. Execute <code>deploy/financeiro-recrutadores.sql</code> no Supabase para registrar repasses e comprovantes.</div>':''}<div class="grid g4 recruiter-finance-summary">${stat('Total aprovado',money(totals.approvedValue),totals.approved.length+' captações aprovadas','R$','#2563eb')}${stat('Pagamentos parciais',money(totals.received),'repasses lançados','◐','#059669')}${stat('Pagamentos a aprovar',money(totals.pendingValue),totals.pending.length+' cadastros ainda pendentes','◷','#d97706')}${stat('Falta pagar',money(totals.balance),'saldo após repasses','◷','#0f766e')}</div><div class="recruiter-finance-capture-list">${rows}</div></section>`;
   }
 
+  function recruiterFinanceReportSection(){
+    const unavailable=RECRUITMENT_DATA.paymentSchemaMissing;
+    return `<section class="card recruitment-section recruiter-finance-report"><div class="section-heading"><div><span class="eyebrow">CONTROLE DE REPASSES</span><div class="card-t">Relatório financeiro por recrutador</div><div class="card-d">Veja quantidades aprovadas, valores quitados e saldos em aberto. Captações que aguardam aprovação aparecem separadas e não entram no valor a pagar.</div></div><button id="recruiter-finance-report-generate" type="button" class="btn btn-fill" onclick="recruitmentGenerateFinanceReport()" ${unavailable?'disabled':''}>⇩ Gerar relatório Excel</button></div>${unavailable?'<div class="callout warn">Os lançamentos de pagamento não estão disponíveis no banco. Confirme a estrutura financeira no Supabase antes de gerar um saldo, para não exibir valores quitados incompletos.</div>':''}<p id="recruiter-finance-report-status" class="recruiter-finance-report-status" role="status" aria-live="polite">O relatório completo é consultado ao gerar, inclui todos os recrutadores e não altera nenhum lançamento.</p><div id="recruiter-finance-report-result"><div class="empty">Gere o relatório para consultar as quantidades e valores atualizados por recrutador.</div></div></section>`;
+  }
+
+  function recruiterFinanceReportRows(recruiters,captures,receipts){
+    const receivedByCapture=new Map();
+    (receipts||[]).forEach(receipt=>{
+      const captureId=receipt.recruiter_capture_id;if(!captureId)return;
+      const amount=Math.max(0,Math.round((Number(receipt.amount)||0)*100));
+      receivedByCapture.set(captureId,(receivedByCapture.get(captureId)||0)+amount);
+    });
+    const capturesByRecruiter=new Map();
+    (captures||[]).forEach(capture=>{
+      const id=capture.recruiter_id;if(!id)return;
+      if(!capturesByRecruiter.has(id))capturesByRecruiter.set(id,[]);
+      capturesByRecruiter.get(id).push(capture);
+    });
+    return (recruiters||[]).map(recruiter=>{
+      const row={id:recruiter.id,name:recruiter.name||'Recrutador sem nome',captureCount:0,approvedCount:0,pendingCount:0,canceledCount:0,toPayCount:0,partialCount:0,paidCount:0,approvedCents:0,paidCents:0,dueCents:0,pendingCents:0};
+      const items=capturesByRecruiter.get(recruiter.id)||[];row.captureCount=items.length;
+      items.forEach(capture=>{
+        const valueCents=Math.max(0,Math.round((Number(capture.capture_value)||0)*100));
+        if(capture.status==='cancelada'){row.canceledCount++;return;}
+        if(capture.status==='pendente'){row.pendingCount++;row.pendingCents+=valueCents;return;}
+        if(!captureApproved(capture))return;
+        const paidCents=Math.max(0,receivedByCapture.get(capture.id)||0),dueCents=Math.max(0,valueCents-paidCents);
+        row.approvedCount++;row.approvedCents+=valueCents;row.paidCents+=paidCents;row.dueCents+=dueCents;
+        if(dueCents>0){row.toPayCount++;if(paidCents>0)row.partialCount++;}
+        else if(valueCents>0)row.paidCount++;
+      });
+      return row;
+    }).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
+  }
+
+  function recruiterFinanceReportTotals(rows){
+    return (rows||[]).reduce((total,row)=>{
+      ['captureCount','approvedCount','pendingCount','canceledCount','toPayCount','partialCount','paidCount','approvedCents','paidCents','dueCents','pendingCents'].forEach(key=>{total[key]=(total[key]||0)+(row[key]||0);});
+      return total;
+    },{});
+  }
+
+  function recruiterFinanceReportMarkup(rows,totals,generatedAt){
+    const headers=['Recrutador','Captações','Aprovadas (qtd.)','Aguardando aprovação (qtd.)','A pagar (qtd.)','Parciais (qtd.)','Quitadas (qtd.)','Canceladas (qtd.)','Valor aprovado','Valor quitado','Saldo a pagar','Aguardando aprovação (R$)'];
+    const body=(rows||[]).map(row=>`<tr><td><b>${esc(row.name)}</b></td><td>${row.captureCount}</td><td>${row.approvedCount}</td><td>${row.pendingCount}</td><td>${row.toPayCount}</td><td>${row.partialCount}</td><td>${row.paidCount}</td><td>${row.canceledCount}</td><td>${money(row.approvedCents/100)}</td><td>${money(row.paidCents/100)}</td><td class="recruiter-report-due">${money(row.dueCents/100)}</td><td>${money(row.pendingCents/100)}</td></tr>`).join('');
+    return `<div class="recruiter-finance-report-meta">Gerado em ${esc(generatedAt.toLocaleString('pt-BR'))} · ${rows.length} recrutador${rows.length===1?'':'es'}</div><div class="recruiter-finance-report-scroll"><table class="recruiter-finance-report-table"><thead><tr>${headers.map(header=>`<th>${header}</th>`).join('')}</tr></thead><tbody>${body||'<tr><td colspan="12" class="empty">Nenhum recrutador encontrado.</td></tr>'}</tbody><tfoot><tr><th>Total</th><th>${totals.captureCount||0}</th><th>${totals.approvedCount||0}</th><th>${totals.pendingCount||0}</th><th>${totals.toPayCount||0}</th><th>${totals.partialCount||0}</th><th>${totals.paidCount||0}</th><th>${totals.canceledCount||0}</th><th>${money((totals.approvedCents||0)/100)}</th><th>${money((totals.paidCents||0)/100)}</th><th>${money((totals.dueCents||0)/100)}</th><th>${money((totals.pendingCents||0)/100)}</th></tr></tfoot></table></div><p class="recruiter-finance-report-note">O saldo a pagar considera somente captações aprovadas e desconta os repasses efetivamente lançados por captação. Cadastros pendentes de aprovação e captações canceladas não entram no saldo.</p>`;
+  }
+
+  async function recruiterFinanceReportFetchAll(table,columns,orderBy,extraOrderBy,ascending,filterRecruiters){
+    const pageSize=500,rows=[];
+    for(let offset=0;;offset+=pageSize){
+      let query=sb.from(table).select(columns);
+      if(filterRecruiters)query=query.eq('role','recrutador');
+      query=query.order(orderBy,{ascending:!!ascending});
+      if(extraOrderBy)query=query.order(extraOrderBy,{ascending:true});
+      const {data,error}=await query.range(offset,offset+pageSize-1);
+      if(error)throw error;
+      const page=data||[];rows.push(...page);
+      if(page.length<pageSize)break;
+    }
+    return rows;
+  }
+
+  function recruiterFinanceExcelSheet(XLSXLib,rows,totals){
+    const header=['Recrutador','Captações','Aprovadas (qtd.)','Aguardando aprovação (qtd.)','A pagar (qtd.)','Pagamentos parciais (qtd.)','Quitadas (qtd.)','Canceladas (qtd.)','Valor aprovado (R$)','Valor quitado (R$)','Saldo a pagar (R$)','Valor aguardando aprovação (R$)'];
+    const data=rows.map(row=>[String(row.name||'').replace(/^([=+\-@])/,'\'$1'),row.captureCount,row.approvedCount,row.pendingCount,row.toPayCount,row.partialCount,row.paidCount,row.canceledCount,row.approvedCents/100,row.paidCents/100,row.dueCents/100,row.pendingCents/100]);
+    const sheet=XLSXLib.utils.aoa_to_sheet([header,...data]);
+    sheet['!cols']=[{wch:34},{wch:14},{wch:17},{wch:26},{wch:16},{wch:23},{wch:17},{wch:17},{wch:22},{wch:22},{wch:22},{wch:31}];
+    for(let rowIndex=2;rowIndex<=data.length+1;rowIndex++)for(const col of ['I','J','K','L']){const cell=sheet[col+rowIndex];if(cell)cell.z='"R$" #,##0.00';}
+    sheet['!autofilter']={ref:'A1:L'+Math.max(1,data.length+1)};
+    const footerRow=data.length+2;
+    XLSXLib.utils.sheet_add_aoa(sheet,[['Total',totals.captureCount||0,totals.approvedCount||0,totals.pendingCount||0,totals.toPayCount||0,totals.partialCount||0,totals.paidCount||0,totals.canceledCount||0,(totals.approvedCents||0)/100,(totals.paidCents||0)/100,(totals.dueCents||0)/100,(totals.pendingCents||0)/100]],{origin:'A'+footerRow});
+    for(const col of ['I','J','K','L']){const cell=sheet[col+footerRow];if(cell)cell.z='"R$" #,##0.00';}
+    return sheet;
+  }
+
+  async function recruiterGenerateFinanceReport(){
+    if(!management())return;
+    const button=document.getElementById('recruiter-finance-report-generate'),status=document.getElementById('recruiter-finance-report-status'),result=document.getElementById('recruiter-finance-report-result'),session=CURRENT_PROFILE;
+    if(RECRUITMENT_DATA.paymentSchemaMissing){if(status)status.textContent='Não foi possível gerar: os lançamentos de pagamento não estão disponíveis no banco.';return;}
+    if(button){button.disabled=true;button.textContent='Consultando dados…';}
+    if(status)status.textContent='Consultando todas as páginas de captações e repasses…';
+    try{
+      const [recruiters,captures,receipts]=await Promise.all([
+        recruiterFinanceReportFetchAll('profiles','id,name','name','id',true,true),
+        recruiterFinanceReportFetchAll('recruiter_captures','id,recruiter_id,capture_value,status,created_at,approved_at,paid_at','created_at','id',false,false),
+        recruiterFinanceReportFetchAll('recruiter_payment_receipts','id,recruiter_capture_id,recruiter_id,amount,paid_at,created_at','paid_at','id',false,false)
+      ]);
+      if(CURRENT_PROFILE!==session)return;
+      const rows=recruiterFinanceReportRows(recruiters,captures,receipts),totals=recruiterFinanceReportTotals(rows),generatedAt=new Date();
+      if(status)status.textContent='Dados completos carregados. Preparando o arquivo Excel…';
+      await loadLocalAsset('xlsx');
+      const XLSXLib=window.XLSX;
+      if(!XLSXLib?.utils?.aoa_to_sheet||!XLSXLib?.utils?.book_new||!XLSXLib?.utils?.book_append_sheet||!XLSXLib?.writeFile)throw new Error('Biblioteca Excel indisponível.');
+      const workbook=XLSXLib.utils.book_new(),reportSheet=recruiterFinanceExcelSheet(XLSXLib,rows,totals);
+      XLSXLib.utils.book_append_sheet(workbook,reportSheet,'Por recrutador');
+      const summary=XLSXLib.utils.aoa_to_sheet([
+        ['PesquisaPro — relatório financeiro de recrutadores'],
+        ['Gerado em',generatedAt.toLocaleString('pt-BR')],
+        ['Recrutadores incluídos',rows.length],
+        ['Captações registradas',totals.captureCount||0],
+        ['Captações aprovadas (qtd.)',totals.approvedCount||0],
+        ['Captações quitadas integralmente (qtd.)',totals.paidCount||0],
+        ['Captações com pagamento parcial (qtd.)',totals.partialCount||0],
+        ['Captações aprovadas com saldo (qtd.)',totals.toPayCount||0],
+        ['Captações aguardando aprovação (qtd.)',totals.pendingCount||0],
+        ['Captações canceladas (qtd.)',totals.canceledCount||0],
+        ['Valor aprovado (R$)',(totals.approvedCents||0)/100],
+        ['Valor quitado (R$)',(totals.paidCents||0)/100],
+        ['Saldo a pagar (R$)',(totals.dueCents||0)/100],
+        ['Valor aguardando aprovação (R$)',(totals.pendingCents||0)/100],
+        ['Critério','A quantidade e os valores usam captações registradas. Quitado é a soma dos recibos vinculados às captações aprovadas.'],
+        ['Regra do saldo','Por captação aprovada: valor aprovado menos repasses registrados, limitado a zero. Captações pendentes e canceladas não entram no saldo.'],
+        ['Alteração dos dados','A geração do relatório apenas lê os dados; não aprova cadastros, não altera repasses e não grava valores.']
+      ]);
+      summary['!cols']=[{wch:44},{wch:112}];
+      for(const cell of ['B11','B12','B13','B14'])if(summary[cell])summary[cell].z='"R$" #,##0.00';
+      XLSXLib.utils.book_append_sheet(workbook,summary,'Resumo');
+      if(result)result.innerHTML=recruiterFinanceReportMarkup(rows,totals,generatedAt);
+      XLSXLib.writeFile(workbook,'relatorio-financeiro-recrutadores-'+generatedAt.toISOString().slice(0,10)+'.xlsx',{bookType:'xlsx',compression:true});
+      if(status)status.textContent='Relatório completo gerado e baixado. Os valores refletem os registros consultados em '+generatedAt.toLocaleString('pt-BR')+'.';
+    }catch(error){
+      const message=String(error?.message||error||'');
+      if(/recruiter_payment_receipts|schema cache|does not exist|relation .* does not exist/i.test(message)){
+        RECRUITMENT_DATA.paymentSchemaMissing=true;
+        if(button){button.disabled=true;button.textContent='Relatório indisponível';}
+        if(status)status.textContent='Não foi possível confirmar os repasses quitados porque a tabela de pagamentos não está disponível. Verifique a estrutura financeira no Supabase antes de gerar o saldo.';
+      }else{
+        if(status)status.textContent='Não foi possível gerar o relatório completo. Atualize a página e tente novamente.';
+        if(button){button.disabled=false;button.textContent='Tentar novamente';}
+      }
+      console.error('Erro ao gerar relatório financeiro de recrutadores:',error);
+    }finally{
+      if(button&&!RECRUITMENT_DATA.paymentSchemaMissing&&CURRENT_PROFILE===session){button.disabled=false;button.textContent='⇩ Atualizar relatório Excel';}
+    }
+  }
+
   function managementPage(){
     if(!RECRUITMENT_LOADED){loadRecruitment();return head('Recrutamento','Links, QR Codes, captações e pagamentos')+'<div class="card"><div class="empty">Carregando recrutadores, captações e financeiro…</div></div>';}
     if(RECRUITMENT_DATA.error)return head('Recrutamento','Links, QR Codes e desempenho de captação')+'<div class="callout warn">Não foi possível carregar o módulo. Execute as migrations de recrutamento e tente novamente.<br><small>'+esc(RECRUITMENT_DATA.error)+'</small></div>';
@@ -153,8 +290,8 @@
     const referralSection=RECRUITMENT_DATA.referralSchemaMissing
       ? `<section class="card recruitment-section recruitment-referrals-section"><div class="card-t">Indicações feitas por pesquisadores</div><div class="callout warn" style="margin-top:10px">Execute a migration <code>deploy/indicacao-pesquisador.sql</code> para visualizar quem indicou quem e acompanhar os cadastros vindos desses links.</div></section>`
       : `<section class="card recruitment-section recruitment-referrals-section"><div class="section-heading"><div><div class="card-t">Indicações feitas por pesquisadores</div><div class="card-d">Origem rastreável dos novos pesquisadores: quem indicou, quem foi indicado e se o cadastro já foi recebido.</div></div><span class="pill pill-blue">${RECRUITMENT_DATA.referrals.length} indicaç${RECRUITMENT_DATA.referrals.length===1?'ão':'ões'}</span></div><div class="user-table-scroll"><table><thead><tr><th>Quem indicou</th><th>Pesquisador indicado</th><th>WhatsApp</th><th>Status</th><th>Indicado em</th><th>Cadastro</th><th></th></tr></thead><tbody>${referralRows||'<tr><td colspan="7" class="empty">Nenhuma indicação registrada ainda.</td></tr>'}</tbody></table></div></section>`;
-    const financeNotice=RECRUITMENT_DATA.paymentSchemaMissing?'<div class="callout warn recruiter-finance-warning"><b>Financeiro de recrutadores:</b> execute manualmente <code>deploy/financeiro-recrutadores.sql</code> no Supabase para habilitar repasses parciais, saldo e comprovantes. Os cadastros e captações continuam preservados.</div>':'';
-    return `<div class="recruitment-page">${head('Recrutamento','Capte pesquisadores por link, acompanhe aprovações e faça repasses com histórico',`<button class="btn btn-out" onclick="go('users');setTimeout(()=>userSetTab('recrutador'),0)">Gerenciar perfis</button><button class="btn btn-fill" onclick="go('users');setTimeout(()=>{userSetTab('recrutador');userOpen('new')},0)">＋ Novo recrutador</button>`)}<div class="recruitment-hero"><div><span class="eyebrow">CENTRAL DE CAPTAÇÃO E PAGAMENTOS</span><h2>Transforme cada recrutador em um canal rastreável</h2><p>Crie um link individual, acompanhe os cadastros e pague somente captações aprovadas, com repasses parciais e comprovantes.</p></div><div class="recruitment-hero-icon">${icon3d('♙','#0f766e')}</div></div>${financeNotice}<div class="grid g4 recruitment-stat-grid">${stat('Recrutadores',String(recruiters.length),'perfis ativos e cadastrados','♙','#0f766e')}${stat('Cadastros captados',String(total),'atribuídos a um link','↗','#2563eb')}${stat('Aprovados',String(approved),'liberados para reconhecimento','✓','#059669')}${stat('Total aprovado',money(allTotals.approvedValue),'valor das captações aprovadas','R$','#2563eb')}${stat('Pagamentos parciais',money(allTotals.received),'repasses já lançados','◐','#059669')}${stat('Pagamentos a aprovar',money(allTotals.pendingValue),'captações aguardando aprovação','◷','#d97706')}${stat('Falta pagar',money(allTotals.balance),'saldo após repasses','◷','#0f766e')}</div>${recruiterFinancePanel(RECRUITMENT_FINANCE_RECRUITER_ID)}<section class="card recruitment-section"><div class="section-heading"><div><div class="card-t">Ranking de captação</div><div class="card-d">Ordenado por pesquisadores aprovados, depois por volume total de cadastros. Abra o financeiro de um recrutador para registrar repasses.</div></div><button class="btn btn-out" onclick="recruitmentReload()">Atualizar dados</button></div><div class="recruiter-grid">${cards}</div></section><section class="card recruitment-section"><div class="section-heading"><div><div class="card-t">Últimos cadastros por recrutador</div><div class="card-d">A notificação abaixo abre o WhatsApp com a mensagem pronta para o número Business configurado.</div></div><span class="pill pill-blue">${pending} pendentes</span></div><div class="user-table-scroll"><table><thead><tr><th>Pesquisador</th><th>Recrutador</th><th>Status</th><th>Entrada</th><th></th></tr></thead><tbody>${signupRows||'<tr><td colspan="5" class="empty">Nenhum cadastro atribuído a recrutador ainda.</td></tr>'}</tbody></table></div></section>${referralSection}<div class="callout recruitment-notice">Sem API do WhatsApp, o sistema registra a captação automaticamente e abre o WhatsApp com a mensagem preenchida. O envio final depende do clique em <b>Enviar</b> no aplicativo.</div></div>`;
+    const financeNotice=RECRUITMENT_DATA.paymentSchemaMissing?'<div class="callout warn recruiter-finance-warning"><b>Financeiro de recrutadores:</b> os lançamentos de pagamento ainda não estão disponíveis no banco; confirme a migration financeira no Supabase para habilitar repasses e comprovantes.</div>':'';
+    return `<div class="recruitment-page">${head('Recrutamento','Capte pesquisadores por link, acompanhe aprovações e faça repasses com histórico',`<button class="btn btn-out" onclick="go('users');setTimeout(()=>userSetTab('recrutador'),0)">Gerenciar perfis</button><button class="btn btn-fill" onclick="go('users');setTimeout(()=>{userSetTab('recrutador');userOpen('new')},0)">＋ Novo recrutador</button>`)}<div class="recruitment-hero"><div><span class="eyebrow">CENTRAL DE CAPTAÇÃO E PAGAMENTOS</span><h2>Transforme cada recrutador em um canal rastreável</h2><p>Crie um link individual, acompanhe os cadastros e pague somente captações aprovadas, com repasses parciais e comprovantes.</p></div><div class="recruitment-hero-icon">${icon3d('♙','#0f766e')}</div></div>${financeNotice}${recruiterFinanceReportSection()}<div class="grid g4 recruitment-stat-grid">${stat('Recrutadores',String(recruiters.length),'perfis ativos e cadastrados','♙','#0f766e')}${stat('Cadastros captados',String(total),'atribuídos a um link','↗','#2563eb')}${stat('Aprovados',String(approved),'liberados para reconhecimento','✓','#059669')}${stat('Total aprovado',money(allTotals.approvedValue),'valor das captações aprovadas','R$','#2563eb')}${stat('Pagamentos parciais',money(allTotals.received),'repasses já lançados','◐','#059669')}${stat('Pagamentos a aprovar',money(allTotals.pendingValue),'captações aguardando aprovação','◷','#d97706')}${stat('Falta pagar',money(allTotals.balance),'saldo após repasses','◷','#0f766e')}</div>${recruiterFinancePanel(RECRUITMENT_FINANCE_RECRUITER_ID)}<section class="card recruitment-section"><div class="section-heading"><div><div class="card-t">Ranking de captação</div><div class="card-d">Ordenado por pesquisadores aprovados, depois por volume total de cadastros. Abra o financeiro de um recrutador para registrar repasses.</div></div><button class="btn btn-out" onclick="recruitmentReload()">Atualizar dados</button></div><div class="recruiter-grid">${cards}</div></section><section class="card recruitment-section"><div class="section-heading"><div><div class="card-t">Últimos cadastros por recrutador</div><div class="card-d">A notificação abaixo abre o WhatsApp com a mensagem pronta para o número Business configurado.</div></div><span class="pill pill-blue">${pending} pendentes</span></div><div class="user-table-scroll"><table><thead><tr><th>Pesquisador</th><th>Recrutador</th><th>Status</th><th>Entrada</th><th></th></tr></thead><tbody>${signupRows||'<tr><td colspan="5" class="empty">Nenhum cadastro atribuído a recrutador ainda.</td></tr>'}</tbody></table></div></section>${referralSection}<div class="callout recruitment-notice">Sem API do WhatsApp, o sistema registra a captação automaticamente e abre o WhatsApp com a mensagem preenchida. O envio final depende do clique em <b>Enviar</b> no aplicativo.</div></div>`;
   }
 
   function personalPage(){
@@ -294,6 +431,7 @@
   window.recruitmentNotifySignup=function(id){const s=RECRUITMENT_DATA.signups.find(x=>x.id===id);if(!s)return;const r=recruiterById(s.recruiter_id);const msg='Novo cadastro de pesquisador via recrutador.\n\nNome: '+s.name+'\nCidade: '+(s.cidade||'não informada')+'\nRecrutador: '+(r?.name||s.recruiter_code||'não identificado')+'\nStatus: '+(s.status||'novo')+'\n\nAcesse o painel PesquisaPro para revisar.';window.open('https://wa.me/'+BUSINESS_WHATSAPP+'?text='+encodeURIComponent(msg),'_blank','noopener');};
   window.recruitmentNotifyReferral=function(id){const referral=RECRUITMENT_DATA.referrals.find(x=>x.id===id);if(!referral)return;const msg='Indicação de pesquisador na PesquisaPro.\n\nQuem indicou: '+(referral.referrer_name||'não identificado')+'\nPessoa indicada: '+(referral.referred_name||'')+'\nWhatsApp: '+(referral.referred_phone||'não informado')+'\nCidade: '+(referral.referred_city||'não informada')+'\nStatus: '+(referral.status||'link_gerado')+'\n\nAcesse o painel PesquisaPro para acompanhar.';window.open('https://wa.me/'+BUSINESS_WHATSAPP+'?text='+encodeURIComponent(msg),'_blank','noopener');};
   window.recruitmentRegisterPayment=recruiterRegisterPayment;
+  window.recruitmentGenerateFinanceReport=recruiterGenerateFinanceReport;
   window.recruiterEditPaymentReceipt=recruiterEditPaymentReceipt;
   window.recruiterAttachPaymentReceipt=recruiterAttachPaymentReceipt;
   window.recruiterDeletePaymentReceipt=recruiterDeletePaymentReceipt;
